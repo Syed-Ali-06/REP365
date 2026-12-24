@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createClient } from "@supabase/supabase-js";
+import { Capacitor } from "@capacitor/core";
+import { Geolocation } from "@capacitor/geolocation";
 import { Activity, ArrowUpRight, Camera, Check, ChevronRight, Copy, Dumbbell, Flame, Footprints, HeartPulse, Home, MapPin, Plus, Trophy, Users, X, Video, RotateCcw, Timer, Route } from "lucide-react";
 import { App as CapacitorApp } from "@capacitor/app";
 import "./style.css";
@@ -254,22 +256,33 @@ function RunTracker({onClose,onSave}) {
   const [manualMinutes,setManualMinutes]=useState("30");
   const [gpsStatus,setGpsStatus]=useState("Ready to track");
   const watchRef=useRef(null), lastPointRef=useRef(null), startRef=useRef(0), timerRef=useRef(null);
-  useEffect(()=>()=>{if(watchRef.current!==null)navigator.geolocation?.clearWatch(watchRef.current);if(timerRef.current)clearInterval(timerRef.current);},[]);
-  function start() {
-    if(kind==="Outdoor"&&!navigator.geolocation){setGpsStatus("GPS is unavailable on this device.");return;}
+  useEffect(()=>()=>{if(watchRef.current!==null){if(Capacitor.isNativePlatform())Geolocation.clearWatch({id:watchRef.current});else navigator.geolocation?.clearWatch(watchRef.current);}if(timerRef.current)clearInterval(timerRef.current);},[]);
+  const onPosition=pos=>{
+    const {latitude,longitude,accuracy}=pos.coords;
+    if(accuracy>35){setGpsStatus("GPS accuracy is low — finding a clearer signal");return;}
+    const point={lat:latitude,lon:longitude};
+    if(lastPointRef.current){const segment=haversineKm(lastPointRef.current,point);if(segment>0.003&&segment<0.25)setDistance(v=>v+segment);}
+    lastPointRef.current=point;setGpsStatus("GPS tracking active");
+  };
+  async function start() {
+    if(kind==="Outdoor"&&!Capacitor.isNativePlatform()&&!navigator.geolocation){setGpsStatus("GPS is unavailable on this device.");return;}
     setDistance(0);setElapsed(0);lastPointRef.current=null;startRef.current=Date.now();setRunning(true);setGpsStatus(kind==="Outdoor"?"Waiting for GPS signal…":"Treadmill session in progress");
     timerRef.current=setInterval(()=>setElapsed(Math.floor((Date.now()-startRef.current)/1000)),1000);
-    if(kind==="Outdoor") watchRef.current=navigator.geolocation.watchPosition(pos=>{
-      const {latitude,longitude,accuracy}=pos.coords;
-      if(accuracy>35){setGpsStatus("GPS accuracy is low — finding a clearer signal");return;}
-      const point={lat:latitude,lon:longitude};
-      if(lastPointRef.current){const segment=haversineKm(lastPointRef.current,point);if(segment>0.003&&segment<0.25)setDistance(v=>v+segment);}
-      lastPointRef.current=point;setGpsStatus("GPS tracking active");
-    },err=>setGpsStatus(err.code===1?"Location permission denied. Allow location access for REP365.":"GPS signal unavailable. Try an open outdoor area."),{enableHighAccuracy:true,maximumAge:1000,timeout:15000});
-  }
-  function stopAndSave(){
     if(kind==="Outdoor"){
-      if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current);
+      try{
+        if(Capacitor.isNativePlatform()){
+          const permission=await Geolocation.requestPermissions();
+          if(permission.location!=="granted"){setGpsStatus("Location permission denied. Allow location access for REP365.");setRunning(false);return;}
+          watchRef.current=await Geolocation.watchPosition({enableHighAccuracy:true,timeout:15000},(pos,err)=>{if(err){setGpsStatus(err.message||"GPS signal unavailable.");return;}if(pos)onPosition(pos);});
+        }else{
+          watchRef.current=navigator.geolocation.watchPosition(onPosition,err=>setGpsStatus(err.code===1?"Location permission denied. Allow location access for REP365.":"GPS signal unavailable. Try an open outdoor area."),{enableHighAccuracy:true,maximumAge:1000,timeout:15000});
+        }
+      }catch(err){setGpsStatus(err.message||"Could not start GPS.");setRunning(false);}
+    }
+  }
+  async function stopAndSave(){
+    if(kind==="Outdoor"){
+      if(watchRef.current!==null){if(Capacitor.isNativePlatform())await Geolocation.clearWatch({id:watchRef.current});else navigator.geolocation.clearWatch(watchRef.current);}
       watchRef.current=null;if(timerRef.current)clearInterval(timerRef.current);timerRef.current=null;
       setRunning(false);const mins=Math.max(1,Math.round(elapsed/60));const km=Number(distance.toFixed(3));
       if(km<=0){setGpsStatus("No distance recorded. Keep GPS active for longer before saving.");return;}
