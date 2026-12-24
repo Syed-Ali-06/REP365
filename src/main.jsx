@@ -45,8 +45,32 @@ function PushUpCamera({ onClose, onSave }) {
     async function start() {
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error("Camera access is not available. Check that you're using the installed REP365 app and have granted camera permission.");
+          const secure = window.isSecureContext ? "secure" : "not secure";
+          throw new Error(`This Android WebView cannot access the camera API (context: ${secure}). Please update Android System WebView and Chrome, then reopen REP365.`);
         }
+
+        setStatus("Requesting camera access…");
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }
+          });
+        } catch (cameraError) {
+          if (cameraError?.name === "OverconstrainedError" || cameraError?.name === "NotFoundError") {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+          } else {
+            throw cameraError;
+          }
+        }
+        if (cancelled) { stream.getTracks().forEach(track => track.stop()); return; }
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) throw new Error("Camera started, but the video preview could not be found.");
+        video.srcObject = stream;
+        await video.play();
+
+        setStatus("Camera connected. Loading on-device pose detection…");
         const vision = await import("@mediapipe/tasks-vision");
         const fileset = await vision.FilesetResolver.forVisionTasks(
           "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm"
@@ -54,28 +78,13 @@ function PushUpCamera({ onClose, onSave }) {
         const landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
           baseOptions: {
             modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
-            delegate: "GPU"
+            delegate: "CPU"
           },
           runningMode: "VIDEO",
           numPoses: 1
-        }).catch(() => vision.PoseLandmarker.createFromOptions(fileset, {
-          baseOptions: {
-            modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
-          },
-          runningMode: "VIDEO",
-          numPoses: 1
-        }));
+        });
         if (cancelled) { landmarker.close(); return; }
         landmarkerRef.current = landmarker;
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }
-        });
-        if (cancelled) { stream.getTracks().forEach(track => track.stop()); return; }
-        streamRef.current = stream;
-        const video = videoRef.current;
-        video.srcObject = stream;
-        await video.play();
         setStatus("Camera ready. Turn sideways so your shoulders, elbows and hips are visible.");
         const detect = () => {
           if (cancelled || !videoRef.current || !landmarkerRef.current) return;
@@ -117,7 +126,16 @@ function PushUpCamera({ onClose, onSave }) {
         };
         frameRef.current = requestAnimationFrame(detect);
       } catch (err) {
-        setError(err?.message || "Unable to start camera verification.");
+        streamRef.current?.getTracks().forEach(track => track.stop());
+        streamRef.current = null;
+        const messages = {
+          NotAllowedError: "Android blocked camera access. Check REP365's camera permission, then close and reopen the app.",
+          NotFoundError: "No camera was found on this device.",
+          NotReadableError: "The camera is busy in another app. Close other camera apps and try again.",
+          SecurityError: "Android WebView blocked camera access. Update Android System WebView and reopen REP365.",
+          AbortError: "The camera could not start. Close other apps using the camera and try again."
+        };
+        setError(messages[err?.name] || err?.message || "Unable to start camera verification. Please try again.");
         setStatus("");
       }
     }
