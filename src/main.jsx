@@ -542,7 +542,7 @@ function App() {
         {outgoing.length>0&&<><h3>Sent requests</h3>{outgoing.map(row=><div className="friend-entry" key={row.id}><div><b>Pending request</b><small>Awaiting response</small></div></div>)}</>}
       </>}}
       <h3>Connected friends ({friends.length})</h3>{friends.map(person=><div className="friend-entry" key={person.id}><div><b>{person.display_name||person.username}</b><small>@{person.username}</small></div><span className="connected-label">Connected</span></div>)}
-      {friends.length===0&&incoming.length===0&&<p className="hint">Search for your friend's username to send an invitation.</p>}
+      {friends.length===0&&incoming.length===0&&<p className="hint">{user.id==="0871694f-a6b6-4760-a3ab-c4335d315965"?"Search for your friend's username or share your private invite link.":"Your friend connection will appear here after you accept an invitation."}</p>}
       <h3>Friends' recent activity</h3>{visibleFriendActivity.slice(0,12).map(item=><div className="friend-entry" key={item.id}><div><b>{friends.find(f=>f.id===item.userId)?.display_name||"Friend"} · {item.exercise}</b><small>{item.date} · {item.time}</small></div><strong>{item.amount} {item.unit}</strong></div>)}
       {notice&&<p className="notice-line">{notice}</p>}
     </div>}
