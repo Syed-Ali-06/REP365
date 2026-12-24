@@ -421,8 +421,8 @@ function App() {
       let ownProfile=p.data;
       const metadata=currentUser.user_metadata||{};
       const metadataUsername=String(metadata.username||"").toLowerCase().replace(/[^a-z0-9_]/g,"");
-      if(!ownProfile&&metadataUsername.length>=3){
-        const created=await supabase.from("profiles").upsert({id:currentUser.id,username:metadataUsername,display_name:metadata.display_name||metadataUsername},{onConflict:"id"}).select("id,username,display_name").maybeSingle();
+      if(metadataUsername.length>=3&&(!ownProfile||!ownProfile.username)){
+        const created=await supabase.from("profiles").upsert({id:currentUser.id,username:metadataUsername,display_name:ownProfile?.display_name||metadata.display_name||metadataUsername},{onConflict:"id"}).select("id,username,display_name").maybeSingle();
         if(created.error)throw created.error;ownProfile=created.data;
       }
       setProfile(ownProfile);
@@ -577,13 +577,13 @@ function App() {
       <button className="auth-toggle" onClick={()=>loadCloudData(user)}>Refresh friends and activity</button>
       {user.id==="0871694f-a6b6-4760-a3ab-c4335d315965"&&<>
         <form className="friend-search" onSubmit={searchFriends}><input value={friendSearch} onChange={e=>setFriendSearch(e.target.value)} placeholder="Search username"/><button className="primary" disabled={busy}>Find</button></form>
-        {searchResults.map(person=><div className="friend-entry" key={person.id}><div><b>{person.display_name||person.username}</b><small>@{person.username}</small></div><button onClick={()=>sendRequest(person)} disabled={busy}>Add friend</button></div>)}
+        {searchResults.map(person=><div className="friend-entry" key={person.id}><div><b>{@person.username||person.display_name||"member"}</b><small>@{person.username}</small></div><button onClick={()=>sendRequest(person)} disabled={busy}>Add friend</button></div>)}
         {outgoing.length>0&&<><h3>Sent requests</h3>{outgoing.map(row=><div className="friend-entry" key={row.id}><div><b>Pending request</b><small>Awaiting response</small></div></div>)}</>}
       </>}}
       {incoming.length>0&&<><h3>Friend requests</h3>{incoming.map(row=><div className="friend-entry" key={row.id}><div><b>Incoming friend request</b><small>Accept to connect with your training partner.</small></div><span><button onClick={()=>respond(row,"accepted")} disabled={busy}>Accept</button><button className="reject" onClick={()=>respond(row,"blocked")} disabled={busy}>Decline</button></span></div>)}</>}
-      <h3>Connected friends ({friends.length})</h3>{friends.map(person=><div className="friend-entry" key={person.id}><div><b>{person.display_name||person.username}</b><small>@{person.username}</small></div><span className="connected-label">Connected</span></div>)}
+      <h3>Connected friends ({friends.length})</h3>{friends.map(person=><div className="friend-entry" key={person.id}><div><b>{@person.username||person.display_name||"member"}</b><small>@{person.username}</small></div><span className="connected-label">Connected</span></div>)}
       {friends.length===0&&incoming.length===0&&<p className="hint">{user.id==="0871694f-a6b6-4760-a3ab-c4335d315965"?"Search for your friend's username or share your private invite link.":"Your friend connection will appear here after you accept an invitation."}</p>}
-      <h3>Friends' recent activity</h3>{visibleFriendActivity.slice(0,12).map(item=><div className="friend-entry" key={item.id}><div><b>{friends.find(f=>f.id===item.userId)?.display_name||"Friend"} · {item.exercise}</b><small>{item.date} · {item.time}</small></div><strong>{item.amount} {item.unit}</strong></div>)}
+      <h3>Friends' recent activity</h3>{visibleFriendActivity.slice(0,12).map(item=><div className="friend-entry" key={item.id}><div><b>{"@"+(friends.find(f=>f.id===item.userId)?.username||friends.find(f=>f.id===item.userId)?.display_name||"friend")} · {item.exercise}</b><small>{item.date} · {item.time}</small></div><strong>{item.amount} {item.unit}</strong></div>)}
       {notice&&<p className="notice-line">{notice}</p>}
     </div>}
     {tab==="Activity"&&<div className="tab-note page-panel"><p className="eyebrow">YOUR HISTORY</p><h2>Activity</h2><div className="stats-grid"><div><strong>{logs.length}</strong><small>SESSIONS</small></div><div><strong>{logs.filter(x=>x.unit==="reps").reduce((n,x)=>n+Number(x.amount),0)}</strong><small>TOTAL REPS</small></div><div><strong>{logs.filter(x=>x.unit==="km").reduce((n,x)=>n+Number(x.amount),0).toFixed(1)}</strong><small>KM LOGGED</small></div><div><strong>{streak}</strong><small>DAY STREAK</small></div></div><button className="primary full" onClick={()=>setRunOpen(true)}><Route size={17}/> Track a run or jog</button><h3>All logged sessions</h3><p className="hint">Your history stays here across previous days. Tap an entry to edit it; use the delete control to remove it.</p>{logs.map(item=><div className="activity-row editable-row" key={item.id}><span className="tick"><Check size={16}/></span><div onClick={()=>startEdit(item)} role="button" tabIndex="0"><b>{item.exercise}</b><small>{item.date} · {item.time||""} · {item.mode||"Practice"}</small></div><strong>{item.amount} <small>{item.unit}</small></strong><button className="row-delete" onClick={()=>deleteLog(item)} aria-label="Delete activity"><X size={15}/></button></div>)}</div>}
