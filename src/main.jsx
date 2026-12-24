@@ -373,7 +373,7 @@ function App() {
   const [logs,setLogs]=useState(readSavedLogs),[modal,setModal]=useState(false),[cameraOpen,setCameraOpen]=useState(false);
   const [exercise,setExercise]=useState("Push-ups"),[amount,setAmount]=useState("12"),[mode,setMode]=useState("Practice");
   const [session,setSession]=useState(null),[profile,setProfile]=useState(null),[friends,setFriends]=useState([]);
-  const [runOpen,setRunOpen]=useState(false),[inviteLink,setInviteLink]=useState(""),[inviteBusy,setInviteBusy]=useState(false);
+  const [runOpen,setRunOpen]=useState(false),[inviteLink,setInviteLink]=useState(""),[inviteBusy,setInviteBusy]=useState(false),[pendingInviteUrl,setPendingInviteUrl]=useState(()=>localStorage.getItem("rep365.pendingInvite")||"");
   const [incoming,setIncoming]=useState([]),[outgoing,setOutgoing]=useState([]),[friendSearch,setFriendSearch]=useState("");
   const [searchResults,setSearchResults]=useState([]),[friendActivity,setFriendActivity]=useState([]);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[syncStatus,setSyncStatus]=useState("Checking…");
@@ -429,24 +429,32 @@ function App() {
   },[user?.id]);
 
   useEffect(()=>{
-    if(!user||!supabase)return;
     let listener;
-    const accept=async(rawUrl)=>{
+    const remember=url=>{if(url){localStorage.setItem("rep365.pendingInvite",url);setPendingInviteUrl(url);}};
+    CapacitorApp.getLaunchUrl().then(result=>{if(result?.url)remember(result.url);}).catch(()=>{});
+    CapacitorApp.addListener("appUrlOpen",event=>remember(event.url)).then(l=>{listener=l;});
+    return ()=>{listener?.remove();};
+  },[]);
+  useEffect(()=>{
+    if(!user||!supabase||!pendingInviteUrl)return;
+    let cancelled=false;
+    const accept=async()=>{
       try{
-        const parsed=new URL(rawUrl);const token=parsed.searchParams.get("token")||parsed.pathname.split("/").filter(Boolean).pop();
-        if(!token)return;
+        const parsed=new URL(pendingInviteUrl);const token=parsed.searchParams.get("token")||parsed.pathname.split("/").filter(Boolean).pop();
+        if(!token)throw new Error("The invitation link is missing its token.");
         const {error}=await supabase.rpc("accept_owner_invite",{invite_token:token});
         if(error)throw error;
-        localStorage.removeItem("rep365.pendingInvite");
+        localStorage.removeItem("rep365.pendingInvite");if(!cancelled)setPendingInviteUrl("");
         setNotice("Invitation accepted — you're now connected!");
         await loadCloudData(user);
-      }catch(err){setNotice("Invitation could not be accepted: "+(err.message||"Please ask the inviter for a new link."));}
+      }catch(err){
+        localStorage.removeItem("rep365.pendingInvite");if(!cancelled)setPendingInviteUrl("");
+        setNotice("Invitation could not be accepted: "+(err.message||"Please ask the inviter for a new link."));
+      }
     };
-    const pending=localStorage.getItem("rep365.pendingInvite");if(pending)accept(pending);
-    CapacitorApp.getLaunchUrl().then(result=>{if(result?.url){localStorage.setItem("rep365.pendingInvite",result.url);accept(result.url);}}).catch(()=>{});
-    CapacitorApp.addListener("appUrlOpen",event=>{localStorage.setItem("rep365.pendingInvite",event.url);accept(event.url);}).then(l=>{listener=l;});
-    return ()=>{listener?.remove();};
-  },[user?.id]);
+    accept();
+    return ()=>{cancelled=true;};
+  },[user?.id,pendingInviteUrl]);
 
   useEffect(()=>{if(tab==="Friends"&&user)loadCloudData(user);},[tab,user?.id]);
 
@@ -525,7 +533,7 @@ function App() {
     </main>}
     <nav className="bottom-nav">{[{name:"Today",icon:Home},{name:"Activity",icon:Activity},{name:"Friends",icon:Users},{name:"Stats",icon:Trophy}].map(item=>{const Icon=item.icon;return <button className={tab===item.name?"active":""} key={item.name} onClick={()=>setTab(item.name)}><Icon size={19}/><span>{item.name}</span></button>})}</nav>
     {tab==="Friends"&&<div className="tab-note friends-panel"><p className="eyebrow">YOUR TRAINING CIRCLE</p><h2>Friends</h2>
-      {user.id==="0871694f-a6b6-4760-a3ab-c4335d315965"&&<section className="invite-card"><h3>Invite your training partner</h3><p>Only the REP365 owner account can generate private invitations. Your friend must install the app before opening the invite link.</p><button className="primary full" onClick={createInvite} disabled={inviteBusy}><Users size={16}/>{inviteBusy?"Creating invite…":"Create private invite link"}</button>{inviteLink&&<div className="invite-link"><code>{inviteLink}</code><button onClick={()=>navigator.clipboard?.writeText(inviteLink)} aria-label="Copy invitation link"><Copy size={16}/></button></div>}<a className="download-link" href="https://github.com/Syed-Ali-06/REP365/releases/latest/download/REP365.apk" target="_blank" rel="noreferrer">Download REP365 APK</a><p className="hint">Share the APK download and invitation link. After installing, your friend opens the invitation link to connect.</p></section>}
+      {user.id==="0871694f-a6b6-4760-a3ab-c4335d315965"&&<section className="invite-card"><h3>Invite your training partner</h3><p>Only the REP365 owner account can generate private invitations. Your friend must install the app before opening the invite link.</p><button className="primary full" onClick={createInvite} disabled={inviteBusy}><Users size={16}/>{inviteBusy?"Creating invite…":"Create private invite link"}</button>{inviteLink&&<div className="invite-link"><code>{inviteLink}</code><button onClick={()=>navigator.clipboard?.writeText(inviteLink)} aria-label="Copy invitation link"><Copy size={16}/></button></div>}<a className="download-link" href="https://github.com/Syed-Ali-06/REP365/releases/download/latest/app-debug.apk" target="_blank" rel="noreferrer">Download REP365 APK</a><p className="hint">Share the APK download and invitation link. After installing, your friend opens the invitation link to connect.</p></section>}
       <button className="auth-toggle" onClick={()=>loadCloudData(user)}>Refresh friends and activity</button>
       <form className="friend-search" onSubmit={searchFriends}><input value={friendSearch} onChange={e=>setFriendSearch(e.target.value)} placeholder="Search username"/><button className="primary" disabled={busy}>Find</button></form>
       {searchResults.map(person=><div className="friend-entry" key={person.id}><div><b>{person.display_name||person.username}</b><small>@{person.username}</small></div><button onClick={()=>sendRequest(person)} disabled={busy}>Add friend</button></div>)}
