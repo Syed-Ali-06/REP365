@@ -16,7 +16,6 @@ else{
  const deep="rep365://invite?token="+encodeURIComponent(token);
  open.href=deep;
  open.addEventListener("click",()=>{status.textContent="Opening REP365…";});
- // If the app is installed, attempt to open it; if not, the page remains available for installation.
- if(/Android/i.test(navigator.userAgent)){setTimeout(()=>{location.href=deep;},900);}
+ // The user installs the APK first, then taps the open button to launch the app.
 }
 </script></body></html>
