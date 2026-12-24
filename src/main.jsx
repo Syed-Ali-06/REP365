@@ -77,9 +77,8 @@ function PushUpCamera({ onClose, onSave }) {
         setStatus("Camera connected. Loading on-device pose detection…");
         const vision = await import("@mediapipe/tasks-vision");
         startupStage = "downloading MediaPipe's vision runtime";
-        const fileset = await vision.FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm"
-        );
+        const wasmPath = new URL("mediapipe/wasm/", document.baseURI).href;
+        const fileset = await vision.FilesetResolver.forVisionTasks(wasmPath);
         startupStage = "loading the pose model";
         const landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
           baseOptions: {
