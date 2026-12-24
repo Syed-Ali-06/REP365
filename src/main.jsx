@@ -42,6 +42,7 @@ function PushUpCamera({ onClose, onSave }) {
 
   useEffect(() => {
     let cancelled = false;
+    let startupStage = "checking camera support";
     async function start() {
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
@@ -49,6 +50,7 @@ function PushUpCamera({ onClose, onSave }) {
           throw new Error(`This Android WebView cannot access the camera API (context: ${secure}). Please update Android System WebView and Chrome, then reopen REP365.`);
         }
 
+        startupStage = "requesting camera permission";
         setStatus("Requesting camera access…");
         let stream;
         try {
@@ -65,16 +67,20 @@ function PushUpCamera({ onClose, onSave }) {
         }
         if (cancelled) { stream.getTracks().forEach(track => track.stop()); return; }
         streamRef.current = stream;
+        startupStage = "starting camera preview";
         const video = videoRef.current;
         if (!video) throw new Error("Camera started, but the video preview could not be found.");
         video.srcObject = stream;
         await video.play();
 
+        startupStage = "loading the pose-detection library";
         setStatus("Camera connected. Loading on-device pose detection…");
         const vision = await import("@mediapipe/tasks-vision");
+        startupStage = "downloading MediaPipe's vision runtime";
         const fileset = await vision.FilesetResolver.forVisionTasks(
           "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm"
         );
+        startupStage = "loading the pose model";
         const landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
           baseOptions: {
             modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
@@ -126,8 +132,6 @@ function PushUpCamera({ onClose, onSave }) {
         };
         frameRef.current = requestAnimationFrame(detect);
       } catch (err) {
-        streamRef.current?.getTracks().forEach(track => track.stop());
-        streamRef.current = null;
         const messages = {
           NotAllowedError: "Android blocked camera access. Check REP365's camera permission, then close and reopen the app.",
           NotFoundError: "No camera was found on this device.",
@@ -135,8 +139,14 @@ function PushUpCamera({ onClose, onSave }) {
           SecurityError: "Android WebView blocked camera access. Update Android System WebView and reopen REP365.",
           AbortError: "The camera could not start. Close other apps using the camera and try again."
         };
-        setError(messages[err?.name] || err?.message || "Unable to start camera verification. Please try again.");
-        setStatus("");
+        const detail = messages[err?.name] || err?.message || String(err) || "No technical error details were provided.";
+        if (streamRef.current) {
+          setError(`The camera connected, but REP365 failed while ${startupStage}. Details: ${detail}`);
+          setStatus("Camera is connected. Pose detection did not finish loading.");
+        } else {
+          setError(`REP365 failed while ${startupStage}. Details: ${detail}`);
+          setStatus("");
+        }
       }
     }
     start();
