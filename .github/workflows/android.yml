@@ -10,6 +10,10 @@ permissions:
   pages: write
   id-token: write
 
+concurrency:
+  group: rep365-android-main
+  cancel-in-progress: true
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
