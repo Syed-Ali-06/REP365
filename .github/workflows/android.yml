@@ -29,6 +29,11 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Copy MediaPipe runtime into app
+        run: |
+          mkdir -p public/mediapipe/wasm
+          cp -R node_modules/@mediapipe/tasks-vision/wasm/. public/mediapipe/wasm/
+
       - name: Build web app
         run: npm run build
 
