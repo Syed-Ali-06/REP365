@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#070d16"><title>REP365 private invitation</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 80% 0%,#173b5b,transparent 45%),#070d16;color:#f2f8ff;font:16px system-ui,sans-serif;display:grid;place-items:center;padding:22px}.card{width:min(440px,100%);padding:28px;border:1px solid #34516b;border-radius:22px;background:linear-gradient(145deg,#17283a,#0d1724);box-shadow:0 20px 70px #0008}.mark{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:13px;background:linear-gradient(145deg,#d9f4ff,#369bd5);color:#071321;font-weight:900;font-size:24px}h1{font-size:28px;margin:18px 0 8px}p{color:#9bb0c2;line-height:1.55;font-size:14px}.btn{display:block;text-align:center;text-decoration:none;border-radius:12px;padding:15px;margin-top:13px;font-weight:800;font-size:14px;background:linear-gradient(135deg,#d8f3ff,#55c4ff 55%,#2587c7);color:#071321}.secondary{background:#173b56;color:#b7eaff;border:1px solid #31516b}.small{font-size:11px;margin-top:18px}.status{padding:10px;border-radius:10px;background:#10263a;color:#b7eaff;font-size:12px;margin-top:14px}
+</style>
+</head>
+<body><main class="card"><span class="mark">R</span><h1>You're invited to REP365</h1><p>Your friend has invited you to join their private training circle. Install REP365, create your account, then open this invitation to connect automatically.</p><a class="btn" href="https://github.com/Syed-Ali-06/REP365/releases/download/latest/REP365-debug-APK.apk" id="download">Download REP365 for Android</a><a class="btn secondary" href="#" id="open">Open REP365 and accept invitation</a><div class="status" id="status">Your invitation is ready. It can only be used once and expires after 7 days.</div><p class="small">After installing the APK, return to this page and tap “Open REP365”. Sign in or create your account to finish connecting.</p></main>
+<script>
+const params=new URLSearchParams(location.search),token=params.get("token");
+const status=document.getElementById("status"),open=document.getElementById("open");
+if(!token){status.textContent="This invitation link is missing its token. Ask your friend to create a new invitation.";open.style.display="none";document.getElementById("download").style.display="none";}
+else{
+ const deep="rep365://invite?token="+encodeURIComponent(token);
+ open.href=deep;
+ open.addEventListener("click",()=>{status.textContent="Opening REP365…";});
+ // If the app is installed, attempt to open it; if not, the page remains available for installation.
+ if(/Android/i.test(navigator.userAgent)){setTimeout(()=>{location.href=deep;},900);}
+}
+</script></body></html>
