@@ -47,6 +47,12 @@ function PushUpCamera({ onClose, onSave }) {
   const lastVideoTimeRef = useRef(-1);
   const phaseRef = useRef("up");
   const repsRef = useRef(0);
+  const startedRef = useRef(false);
+  const stableSinceRef = useRef(0);
+  const downSinceRef = useRef(0);
+  const upSinceRef = useRef(0);
+  const lastRepAtRef = useRef(0);
+  const [started, setStarted] = useState(false);
   const [reps, setReps] = useState(0);
   const [phase, setPhase] = useState("Position yourself");
   const [status, setStatus] = useState("Preparing camera and pose detection…");
@@ -102,7 +108,8 @@ function PushUpCamera({ onClose, onSave }) {
         });
         if (cancelled) { landmarker.close(); return; }
         landmarkerRef.current = landmarker;
-        setStatus("Camera ready. Turn sideways so your shoulders, elbows and hips are visible.");
+        setStatus("Camera ready. Secure your phone, get into position, then tap Start set.");
+        phaseRef.current = "waiting";
         const detect = () => {
           if (cancelled || !videoRef.current || !landmarkerRef.current) return;
           const currentVideo = videoRef.current;
@@ -121,16 +128,36 @@ function PushUpCamera({ onClose, onSave }) {
                 const b = Math.atan2(wrist.y - elbow.y, wrist.x - elbow.x);
                 let angle = Math.abs((a - b) * 180 / Math.PI);
                 if (angle > 180) angle = 360 - angle;
-                if (angle < 95 && phaseRef.current === "up") {
-                  phaseRef.current = "down";
-                  setPhase("Down — push back up");
-                } else if (angle > 155 && phaseRef.current === "down") {
-                  phaseRef.current = "up";
-                  repsRef.current += 1;
-                  setReps(repsRef.current);
-                  setPhase("Up — good rep");
-                } else if (phaseRef.current === "up") {
-                  setPhase("Lower your body with control");
+                const now = performance.now();
+                if (!startedRef.current) {
+                  setPhase("Ready — tap Start set when positioned");
+                } else if (angle > 150) {
+                  downSinceRef.current = 0;
+                  if (!upSinceRef.current) upSinceRef.current = now;
+                  if (!stableSinceRef.current) stableSinceRef.current = now;
+                  if (now - stableSinceRef.current > 700 && phaseRef.current === "waiting") {
+                    phaseRef.current = "up";
+                    setPhase("Starting position detected — begin your first rep");
+                  } else if (phaseRef.current === "down" && now - upSinceRef.current > 350 && now - lastRepAtRef.current > 900) {
+                    phaseRef.current = "up";
+                    lastRepAtRef.current = now;
+                    repsRef.current += 1;
+                    setReps(repsRef.current);
+                    setPhase("Rep counted — lower with control");
+                  }
+                } else if (angle < 100) {
+                  stableSinceRef.current = 0;
+                  upSinceRef.current = 0;
+                  if (!downSinceRef.current) downSinceRef.current = now;
+                  if (phaseRef.current === "up" && now - downSinceRef.current > 300) {
+                    phaseRef.current = "down";
+                    setPhase("Bottom position — push back up");
+                  }
+                } else {
+                  stableSinceRef.current = 0;
+                  downSinceRef.current = 0;
+                  upSinceRef.current = 0;
+                  setPhase(phaseRef.current === "down" ? "Complete the push-up to the top" : "Move into your starting position");
                 }
               } else {
                 setPhase("Move into side view — keep arm visible");
@@ -177,6 +204,12 @@ function PushUpCamera({ onClose, onSave }) {
     };
   }, []);
 
+  function beginSet() {
+    repsRef.current = 0; setReps(0); phaseRef.current = "waiting";
+    stableSinceRef.current = 0; downSinceRef.current = 0; upSinceRef.current = 0; lastRepAtRef.current = 0;
+    startedRef.current = true; setStarted(true); setPhase("Hold the top position briefly to calibrate");
+  }
+
   function finish() {
     onSave(repsRef.current);
     onClose();
@@ -195,7 +228,7 @@ function PushUpCamera({ onClose, onSave }) {
       {error ? <p className="camera-error">{error}</p> : <p className="hint">{status || "Loading pose detection…"}</p>}
       <div className="camera-stats"><div><strong>{reps}</strong><small>DETECTED REPS</small></div><div><strong>{phase}</strong><small>POSE STATUS</small></div></div>
       <p className="hint">For best results, place your phone side-on with your full upper body visible. This is an early pose-estimation feature, so check the count yourself.</p>
-      <button className="primary full" onClick={finish}><Check size={17}/> Save {reps} detected reps</button>
+      <div className="camera-actions">{!started ? <button className="primary full" onClick={beginSet}><Check size={17}/> Start set</button> : <button className="secondary-action" onClick={beginSet}><RotateCcw size={16}/> Reset count</button>}<button className="primary full" onClick={finish}><Check size={17}/> Save {reps} reps</button></div>
     </section>
   </div>;
 }
@@ -206,9 +239,16 @@ function makeId() {
     const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16);
   });
 }
-function localDate() {
-  const d = new Date();
-  return [d.getFullYear(), String(d.getMonth()+1).padStart(2,"0"), String(d.getDate()).padStart(2,"0")].join("-");
+function localDate(date = new Date()) {
+  return [date.getFullYear(), String(date.getMonth()+1).padStart(2,"0"), String(date.getDate()).padStart(2,"0")].join("-");
+}
+function calculateStreak(activityLogs) {
+  const dates = new Set(activityLogs.map(item => item.date).filter(Boolean));
+  const cursor = new Date(); cursor.setHours(0,0,0,0);
+  if (!dates.has(localDate(cursor))) cursor.setDate(cursor.getDate()-1);
+  let count = 0;
+  while (dates.has(localDate(cursor))) { count++; cursor.setDate(cursor.getDate()-1); }
+  return count;
 }
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -258,6 +298,7 @@ function App() {
   const selected=exercises.find(e=>e.name===exercise)||exercises[0];
   const todayLogs=logs.filter(item=>item.date===localDate()&&(!item.userId||!user||item.userId===user.id));
   const total=todayLogs.reduce((n,item)=>n+Number(item.amount),0);
+  const streak=calculateStreak(logs);
 
   useEffect(()=>{try{localStorage.setItem(STORAGE_KEY,JSON.stringify(logs));}catch(err){console.error(err);}},[logs]);
   useEffect(()=>{
@@ -351,7 +392,7 @@ function App() {
   return <div className="app-shell">
     <header className="topbar"><a className="brand" href="#"><span className="brand-mark">R</span>REP<span>365</span></a><div className="account-chip"><span>{profile?.display_name||user.email}</span><button onClick={signOut}>Sign out</button></div></header>
     <main>
-      <section className="welcome"><div><p className="eyebrow">YOUR DAILY EDGE</p><h1>Make today<br/><em>count.</em></h1><p className="muted">Small wins. Every day. Together.</p></div><div className="streak"><Flame size={18}/><b>7</b><small>DAY STREAK</small></div></section>
+      <section className="welcome"><div><p className="eyebrow">YOUR DAILY EDGE</p><h1>Make today<br/><em>count.</em></h1><p className="muted">Small wins. Every day. Together.</p></div><div className="streak"><Flame size={18}/><b>{streak}</b><small>DAY STREAK</small></div></section>
       <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / {daysInYear}</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/daysInYear*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/daysInYear*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button></div><p className="hint">Challenge day follows the calendar year. Cloud status: {syncStatus}.</p></section>
       <section className="section-head"><div><p className="eyebrow">KEEP MOVING</p><h2>Quick log</h2></div><button className="text-button" onClick={()=>setModal(true)}>All exercises <ChevronRight size={15}/></button></section>
       <div className="exercise-grid">{exercises.slice(0,4).map(item=>{const Icon=item.icon;return <button className="exercise-tile" key={item.name} onClick={()=>{setExercise(item.name);setAmount("10");setModal(true)}}><span className="exercise-icon"><Icon size={19}/></span><b>{item.name}</b><small>{item.group}</small></button>})}</div>
