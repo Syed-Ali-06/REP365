@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-android:
@@ -49,10 +49,25 @@ jobs:
           from pathlib import Path
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           content = manifest.read_text()
-          permission = '    <uses-permission android:name="android.permission.CAMERA" />\n'
-          if "android.permission.CAMERA" not in content:
-              content = content.replace("<application", permission + "    <application", 1)
-              manifest.write_text(content)
+          permissions = [
+              '    <uses-permission android:name="android.permission.CAMERA" />',
+              '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
+              '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
+          ]
+          for permission in permissions:
+              name = permission.split('"')[1]
+              if name not in content:
+                  content = content.replace("<application", permission + "\\n    <application", 1)
+          intent = """            <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="rep365" android:host="invite" />
+                      </intent-filter>
+          """
+          if 'android:scheme="rep365"' not in content:
+              content = content.replace("</activity>", intent + "        </activity>", 1)
+          manifest.write_text(content)
           PY
 
       - name: Sync web app into Android project
@@ -71,3 +86,15 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish public APK for friend invitations
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: REP365 Latest
+          body: "Latest REP365 Android debug APK. Install this build, then open your private REP365 invitation link."
+          prerelease: true
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
