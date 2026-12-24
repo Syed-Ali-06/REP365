@@ -61,3 +61,5 @@ body{background:radial-gradient(ellipse at 85% 0%,#163452 0,transparent 38%),rad
 .run-inputs label{display:flex;flex-direction:column;gap:7px;color:#b5c0b7;font-size:11px}
 .run-inputs input{width:100%;min-width:0;border:1px solid #2b465d;border-radius:10px;background:#0a1420;color:#fff;padding:12px}
 @media(max-width:380px){.tab-note{padding-left:15px;padding-right:15px}.run-inputs{grid-template-columns:1fr}}
+
+.tab-note.friends-panel{max-height:none;overflow-y:auto}
