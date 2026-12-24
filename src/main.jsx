@@ -368,6 +368,22 @@ function AuthPanel() {
   </div></div>;
 }
 
+function ProgressChart({ownLogs,friendLogs=[],exercise,friendName}) {
+ const dates=[...new Set([...ownLogs,...friendLogs].map(x=>x.date).filter(Boolean))].sort();
+ const points=dates.map(date=>({date,own:ownLogs.filter(x=>x.date===date).reduce((n,x)=>n+Number(x.amount),0),friend:friendLogs.filter(x=>x.date===date).reduce((n,x)=>n+Number(x.amount),0)}));
+ if(!points.length)return <div className="chart-empty">Log {exercise.toLowerCase()} to start building your progress graph.</div>;
+ const max=Math.max(1,...points.flatMap(x=>[x.own,x.friend])),w=320,h=150,pad=22;
+ const xy=(v,i)=>({x:pad+(points.length===1?(w-pad*2)/2:i*(w-pad*2)/(points.length-1)),y:h-pad-(v/max)*(h-pad*2)});
+ const path=key=>points.map((v,i)=>{const p=xy(v[key],i);return (i?"L":"M")+" "+p.x+" "+p.y;}).join(" ");
+ return <div className="chart-wrap"><svg viewBox="0 0 320 150" role="img" aria-label={exercise+" progress graph"}>
+ {[0,.5,1].map(v=><line key={v} x1={pad} x2={w-pad} y1={h-pad-v*(h-pad*2)} y2={h-pad-v*(h-pad*2)} stroke="#29445b" strokeDasharray="3 4"/>)}
+ <path d={path("own")} fill="none" stroke="#70d4ff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
+ {friendLogs.length>0&&<path d={path("friend")} fill="none" stroke="#b39aff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>}
+ {points.map((v,i)=>{const p=xy(v.own,i);return <circle key={v.date} cx={p.x} cy={p.y} r="3.5" fill="#70d4ff"/>;})}
+ <text x={pad} y={h-3} fill="#93a7b9" fontSize="9">{points[0].date.slice(5)}</text><text x={w-pad} y={h-3} fill="#93a7b9" fontSize="9" textAnchor="end">{points[points.length-1].date.slice(5)}</text>
+ </svg><div className="chart-legend"><span><i/> You</span>{friendLogs.length>0&&<span className="friend-legend"><i/> {friendName||"Friend"}</span>}</div>
+ <div className="chart-latest"><span>Latest: <b>{points[points.length-1].own} {ownLogs[0]?.unit||"reps"}</b></span>{friendLogs.length>0&&<span>{friendName}: <b>{points[points.length-1].friend}</b></span>}</div></div>;
+}
 function App() {
   const [tab,setTab]=useState("Today"),day=getChallengeDay(),daysInYear=getDaysInYear();
   const [logs,setLogs]=useState(readSavedLogs),[modal,setModal]=useState(false),[cameraOpen,setCameraOpen]=useState(false);
@@ -376,6 +392,8 @@ function App() {
   const [runOpen,setRunOpen]=useState(false),[inviteLink,setInviteLink]=useState(""),[inviteBusy,setInviteBusy]=useState(false),[pendingInviteUrl,setPendingInviteUrl]=useState(()=>localStorage.getItem("rep365.pendingInvite")||"");
   const [incoming,setIncoming]=useState([]),[outgoing,setOutgoing]=useState([]),[friendSearch,setFriendSearch]=useState("");
   const [searchResults,setSearchResults]=useState([]),[friendActivity,setFriendActivity]=useState([]);
+  const [editingLog,setEditingLog]=useState(null),[editDate,setEditDate]=useState(localDate());
+  const [graphExercise,setGraphExercise]=useState("Push-ups"),[compareFriendId,setCompareFriendId]=useState("");
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[syncStatus,setSyncStatus]=useState("Checking…");
   const user=session?.user||null;
   const selected=exercises.find(e=>e.name===exercise)||exercises[0];
@@ -400,7 +418,14 @@ function App() {
         supabase.from("friendships").select("*").or("requester_id.eq."+currentUser.id+",addressee_id.eq."+currentUser.id)
       ]);
       if(p.error)throw p.error;if(f.error)throw f.error;
-      setProfile(p.data);
+      let ownProfile=p.data;
+      const metadata=currentUser.user_metadata||{};
+      const metadataUsername=String(metadata.username||"").toLowerCase().replace(/[^a-z0-9_]/g,"");
+      if(!ownProfile&&metadataUsername.length>=3){
+        const created=await supabase.from("profiles").upsert({id:currentUser.id,username:metadataUsername,display_name:metadata.display_name||metadataUsername},{onConflict:"id"}).select("id,username,display_name").maybeSingle();
+        if(created.error)throw created.error;ownProfile=created.data;
+      }
+      setProfile(ownProfile);
       const rows=f.data||[],accepted=rows.filter(x=>x.status==="accepted");
       setIncoming(rows.filter(x=>x.status==="pending"&&x.addressee_id===currentUser.id));
       setOutgoing(rows.filter(x=>x.status==="pending"&&x.requester_id===currentUser.id));
@@ -467,6 +492,21 @@ function App() {
       if(q.error){setNotice("Saved on this device, but cloud upload failed: "+q.error.message);setSyncStatus("Not synced");}else setSyncStatus("Synced");
     }
   }
+  async function updateLog(e){
+    e.preventDefault();if(!editingLog)return;const value=Number(amount);
+    if(!Number.isFinite(value)||value<=0||!editDate)return;
+    const updated={...editingLog,amount:value,date:editDate};setLogs(old=>old.map(x=>x.id===updated.id?updated:x));setEditingLog(null);setModal(false);
+    if(user&&supabase){const q=await supabase.from("activity_logs").update({amount:value,activity_date:editDate}).eq("id",updated.id).eq("user_id",user.id);if(q.error){setNotice("Activity changed on this device, but cloud update failed: "+q.error.message);setSyncStatus("Not synced");}else setSyncStatus("Synced");}
+  }
+  async function deleteLog(item){
+    if(!window.confirm("Delete "+item.exercise+" logged on "+item.date+"?"))return;
+    setLogs(old=>old.filter(x=>x.id!==item.id));
+    if(user&&supabase){const q=await supabase.from("activity_logs").delete().eq("id",item.id).eq("user_id",user.id);if(q.error){setNotice("Could not delete this cloud activity: "+q.error.message);await loadCloudData(user);}}
+  }
+  function startEdit(item){
+    setEditingLog(item);setExercise(exercises.some(x=>x.name===item.exercise)?item.exercise:"Push-ups");
+    setAmount(String(item.amount));setMode(item.mode==="Official"?"Official":"Practice");setEditDate(item.date||localDate());setModal(true);
+  }
   async function searchFriends(e) {
     e.preventDefault();setNotice("");setBusy(true);
     try{
@@ -508,7 +548,7 @@ function App() {
     }catch(err){setNotice(err.message||"Could not create invitation.");}
     finally{setInviteBusy(false);}
   }
-  function saveLog(e){e.preventDefault();const value=Number(amount);if(!Number.isFinite(value)||value<=0)return;addLog(exercise,value,false);setModal(false);}
+  function saveLog(e){if(editingLog){updateLog(e);return;}e.preventDefault();const value=Number(amount);if(!Number.isFinite(value)||value<=0)return;addLog(exercise,value,false);setModal(false);}
   function saveRun(km,minutes,kind){
     const pace=Math.floor(minutes/km)+":"+String(Math.round((minutes/km%1)*60)).padStart(2,"0");
     addLog(kind+" Run · "+minutes+" min · "+pace+"/km",km,false,"km");
@@ -520,7 +560,7 @@ function App() {
 
   const friendIds=friends.map(x=>x.id),visibleFriendActivity=friendActivity.filter(x=>friendIds.includes(x.userId));
   return <div className="app-shell">
-    <header className="topbar"><a className="brand" href="#"><span className="brand-mark">R</span>REP<span>365</span></a><div className="account-chip"><span>{profile?.display_name||user.email}</span><button onClick={signOut}>Sign out</button></div></header>
+    <header className="topbar"><a className="brand" href="#"><span className="brand-mark">R</span>REP<span>365</span></a><div className="account-chip"><span>@{profile?.username||user.user_metadata?.username||user.email?.split("@")[0]||"member"}</span><button onClick={signOut}>Sign out</button></div></header>
     {tab==="Today"&&<main>
       <section className="welcome"><div><p className="eyebrow">YOUR DAILY EDGE</p><h1>Make today<br/><em>count.</em></h1><p className="muted">Small wins. Every day. Together.</p></div><div className="streak"><Flame size={18}/><b>{streak}</b><small>DAY STREAK</small></div></section>
       <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / {daysInYear}</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/daysInYear*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/daysInYear*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button></div><p className="hint">Challenge day follows the calendar year. Cloud status: {syncStatus}.</p></section>
@@ -546,9 +586,9 @@ function App() {
       <h3>Friends' recent activity</h3>{visibleFriendActivity.slice(0,12).map(item=><div className="friend-entry" key={item.id}><div><b>{friends.find(f=>f.id===item.userId)?.display_name||"Friend"} · {item.exercise}</b><small>{item.date} · {item.time}</small></div><strong>{item.amount} {item.unit}</strong></div>)}
       {notice&&<p className="notice-line">{notice}</p>}
     </div>}
-    {tab==="Activity"&&<div className="tab-note page-panel"><p className="eyebrow">YOUR HISTORY</p><h2>Activity</h2><button className="primary full" onClick={()=>setRunOpen(true)}><Route size={17}/> Track a run or jog</button><h3>Recent sessions</h3>{logs.map(item=><div className="activity-row" key={item.id}><span className="tick"><Check size={16}/></span><div><b>{item.exercise}</b><small>{item.date} · {item.time||""}</small></div><strong>{item.amount} <small>{item.unit}</small></strong></div>)}</div>}
-    {tab==="Stats"&&<div className="tab-note page-panel"><p className="eyebrow">YOUR PROGRESS</p><h2>Stats</h2><div className="stats-grid"><div><strong>{logs.length}</strong><small>SESSIONS</small></div><div><strong>{friends.length}</strong><small>FRIENDS</small></div><div><strong>{streak}</strong><small>DAY STREAK</small></div><div><strong>{logs.filter(x=>x.unit==="km").reduce((a,x)=>a+Number(x.amount),0).toFixed(1)}</strong><small>KM LOGGED</small></div></div><p>Challenge day {day} of {daysInYear}.</p><h3>Recent personal records</h3>{logs.slice(0,5).map(x=><p key={x.id}>{x.exercise}: {x.amount} {x.unit}</p>)}</div>}
-    {modal&&<div className="modal-backdrop" onClick={()=>setModal(false)}><form className="log-modal" onSubmit={saveLog} onClick={e=>e.stopPropagation()}><div className="modal-top"><div><p className="eyebrow">RECORD A SESSION</p><h2>Log activity</h2></div><button type="button" className="icon-button" onClick={()=>setModal(false)}><X/></button></div><label>Exercise<select value={exercise} onChange={e=>setExercise(e.target.value)}>{exercises.map(x=><option key={x.name}>{x.name}</option>)}</select></label><label>Amount ({selected.unit})<input type="number" min="1" step="1" value={amount} onChange={e=>setAmount(e.target.value)} required/></label><div className="mode-switch"><button type="button" className={mode==="Practice"?"chosen":""} onClick={()=>setMode("Practice")}>Practice</button><button type="button" className={mode==="Official"?"chosen":""} onClick={()=>setMode("Official")}>Official</button></div><p className="hint">Activities sync to your account when online. Camera verification is experimental.</p>{exercise==="Push-ups"&&<button type="button" className="secondary-action" onClick={()=>{setModal(false);setCameraOpen(true)}}><Video size={17}/> Verify push-ups with camera</button>}<button className="primary full" type="submit"><Plus size={17}/> Save activity</button></form></div>}
+    {tab==="Activity"&&<div className="tab-note page-panel"><p className="eyebrow">YOUR HISTORY</p><h2>Activity</h2><div className="stats-grid"><div><strong>{logs.length}</strong><small>SESSIONS</small></div><div><strong>{logs.filter(x=>x.unit==="reps").reduce((n,x)=>n+Number(x.amount),0)}</strong><small>TOTAL REPS</small></div><div><strong>{logs.filter(x=>x.unit==="km").reduce((n,x)=>n+Number(x.amount),0).toFixed(1)}</strong><small>KM LOGGED</small></div><div><strong>{streak}</strong><small>DAY STREAK</small></div></div><button className="primary full" onClick={()=>setRunOpen(true)}><Route size={17}/> Track a run or jog</button><h3>All logged sessions</h3><p className="hint">Your history stays here across previous days. Tap an entry to edit it; use the delete control to remove it.</p>{logs.map(item=><div className="activity-row editable-row" key={item.id}><span className="tick"><Check size={16}/></span><div onClick={()=>startEdit(item)} role="button" tabIndex="0"><b>{item.exercise}</b><small>{item.date} · {item.time||""} · {item.mode||"Practice"}</small></div><strong>{item.amount} <small>{item.unit}</small></strong><button className="row-delete" onClick={()=>deleteLog(item)} aria-label="Delete activity"><X size={15}/></button></div>)}</div>}
+    {tab==="Stats"&&<div className="tab-note page-panel"><p className="eyebrow">YOUR PERFORMANCE</p><h2>Progress</h2><div className="stats-grid"><div><strong>{streak}</strong><small>DAY STREAK</small></div><div><strong>{friends.length}</strong><small>TRAINING FRIENDS</small></div></div><h3>Exercise improvement</h3><label className="field-label">Choose exercise<select className="graph-select" value={graphExercise} onChange={e=>setGraphExercise(e.target.value)}>{exercises.map(x=><option key={x.name} value={x.name}>{x.name}</option>)}</select></label><ProgressChart ownLogs={logs.filter(x=>x.exercise===graphExercise)} exercise={graphExercise}/><h3>Friend comparison</h3>{friends.length>0?<><label className="field-label">Compare with<select className="graph-select" value={compareFriendId||friends[0].id} onChange={e=>setCompareFriendId(e.target.value)}>{friends.map(x=><option key={x.id} value={x.id}>@{x.username||x.display_name||"friend"}</option>)}</select></label><ProgressChart ownLogs={logs.filter(x=>x.exercise===graphExercise)} friendLogs={friendActivity.filter(x=>x.userId===(compareFriendId||friends[0].id)&&x.exercise===graphExercise)} exercise={graphExercise} friendName={friends.find(x=>x.id===(compareFriendId||friends[0].id))?.username||"Friend"}/><div className="comparison-table"><div className="comparison-head"><span>Date</span><b>You</b><b>Friend</b></div>{[...new Set([...logs.filter(x=>x.exercise===graphExercise).map(x=>x.date),...friendActivity.filter(x=>x.exercise===graphExercise&&x.userId===(compareFriendId||friends[0].id)).map(x=>x.date)])].sort().reverse().slice(0,10).map(date=>{const mine=logs.filter(x=>x.exercise===graphExercise&&x.date===date).reduce((n,x)=>n+Number(x.amount),0);const theirs=friendActivity.filter(x=>x.exercise===graphExercise&&x.date===date&&x.userId===(compareFriendId||friends[0].id)).reduce((n,x)=>n+Number(x.amount),0);return <div className="comparison-row" key={date}><span>{date}</span><b>{mine}</b><b>{theirs}</b></div>;})}</div><h3>Friend's recent sessions</h3>{friendActivity.filter(x=>x.userId===(compareFriendId||friends[0].id)).slice(0,8).map(x=><div className="friend-entry" key={x.id}><div><b>{x.exercise}</b><small>{x.date} · {x.time}</small></div><strong>{x.amount} {x.unit}</strong></div>)}</>:<p className="hint">Connect with a friend to unlock side-by-side training comparisons.</p>}</div>}
+    {modal&&<div className="modal-backdrop" onClick={()=>{setModal(false);setEditingLog(null)}}><form className="log-modal" onSubmit={saveLog} onClick={e=>e.stopPropagation()}><div className="modal-top"><div><p className="eyebrow">{editingLog?"UPDATE YOUR SESSION":"RECORD A SESSION"}</p><h2>{editingLog?"Edit activity":"Log activity"}</h2></div><button type="button" className="icon-button" onClick={()=>{setModal(false);setEditingLog(null)}}><X/></button></div><label>Exercise<select value={exercise} onChange={e=>setExercise(e.target.value)} disabled={Boolean(editingLog)}>{exercises.map(x=><option key={x.name}>{x.name}</option>)}</select></label><label>Amount ({selected.unit})<input type="number" min="0.01" step="any" value={amount} onChange={e=>setAmount(e.target.value)} required/></label>{editingLog&&<label>Activity date<input type="date" value={editDate} onChange={e=>setEditDate(e.target.value)} required/></label>}{!editingLog&&<><div className="mode-switch"><button type="button" className={mode==="Practice"?"chosen":""} onClick={()=>setMode("Practice")}>Practice</button><button type="button" className={mode==="Official"?"chosen":""} onClick={()=>setMode("Official")}>Official</button></div><p className="hint">Activities sync to your account when online. Camera verification is experimental.</p>{exercise==="Push-ups"&&<button type="button" className="secondary-action" onClick={()=>{setModal(false);setCameraOpen(true)}}><Video size={17}/> Verify push-ups with camera</button>}</>}<button className="primary full" type="submit"><Check size={17}/>{editingLog?"Save changes":"Save activity"}</button></form></div>}
     {cameraOpen&&<PushUpCamera onClose={()=>setCameraOpen(false)} onSave={count=>{if(count>0)addLog("Push-ups",count,true)}}/>}
     {runOpen&&<RunTracker onClose={()=>setRunOpen(false)} onSave={saveRun}/>} 
     {busy&&<div className="sync-indicator">Syncing…</div>}
