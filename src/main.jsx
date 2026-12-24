@@ -304,6 +304,8 @@ function App() {
     else {setProfile(null);setFriends([]);setIncoming([]);setOutgoing([]);setFriendActivity([]);setSyncStatus(supabase?"Sign in to sync":"Cloud not configured");}
   },[user?.id]);
 
+  useEffect(()=>{if(tab==="Friends"&&user)loadCloudData(user);},[tab,user?.id]);
+
   async function addLog(name,value,verified=false) {
     if(!Number.isFinite(value)||value<=0)return;
     const item={id:makeId(),exercise:name,amount:value,unit:(exercises.find(e=>e.name===name)||exercises[0]).unit,mode:verified?"Verified":mode,verified,date:localDate(),createdAt:new Date().toISOString(),time:new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}),...(user?{userId:user.id}:{})};
@@ -359,7 +361,7 @@ function App() {
       {notice&&<p className="notice-line">{notice}</p>}
     </main>
     <nav className="bottom-nav">{[{name:"Today",icon:Home},{name:"Activity",icon:Activity},{name:"Friends",icon:Users},{name:"Stats",icon:Trophy}].map(item=>{const Icon=item.icon;return <button className={tab===item.name?"active":""} key={item.name} onClick={()=>setTab(item.name)}><Icon size={19}/><span>{item.name}</span></button>})}</nav>
-    {tab==="Friends"&&<div className="tab-note friends-panel"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">YOUR TRAINING CIRCLE</p><h2>Friends</h2>
+    {tab==="Friends"&&<div className="tab-note friends-panel"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">YOUR TRAINING CIRCLE</p><h2>Friends</h2><button className="auth-toggle" onClick={()=>loadCloudData(user)}>Refresh friends and activity</button>
       <form className="friend-search" onSubmit={searchFriends}><input value={friendSearch} onChange={e=>setFriendSearch(e.target.value)} placeholder="Search username"/><button className="primary" disabled={busy}>Find</button></form>
       {searchResults.map(person=><div className="friend-entry" key={person.id}><div><b>{person.display_name||person.username}</b><small>@{person.username}</small></div><button onClick={()=>sendRequest(person)} disabled={busy}>Add friend</button></div>)}
       {incoming.length>0&&<><h3>Friend requests</h3>{incoming.map(row=><div className="friend-entry" key={row.id}><div><b>Incoming request</b><small>Respond to connect</small></div><span><button onClick={()=>respond(row,"accepted")} disabled={busy}>Accept</button><button className="reject" onClick={()=>respond(row,"rejected")} disabled={busy}>Decline</button></span></div>)}</>}
