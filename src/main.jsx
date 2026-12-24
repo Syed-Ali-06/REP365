@@ -4,6 +4,17 @@ import { Activity, ArrowUpRight, Camera, Check, ChevronRight, Dumbbell, Flame, F
 import "./style.css";
 
 const STORAGE_KEY = "rep365.activityLogs.v1";
+
+function getChallengeDay(date = new Date()) {
+  const start = new Date(date.getFullYear(), 0, 1);
+  start.setHours(0, 0, 0, 0);
+  const today = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return Math.floor((today - start) / 86400000) + 1;
+}
+
+function getDaysInYear(year = new Date().getFullYear()) {
+  return new Date(year, 1, 29).getMonth() === 1 ? 366 : 365;
+}
 const exercises = [
   { name: "Push-ups", icon: Dumbbell, unit: "reps", group: "Strength" },
   { name: "Squats", icon: Activity, unit: "reps", group: "Strength" },
@@ -77,7 +88,7 @@ function PushUpCamera({ onClose, onSave }) {
         setStatus("Camera connected. Loading on-device pose detection…");
         const vision = await import("@mediapipe/tasks-vision");
         startupStage = "downloading MediaPipe's vision runtime";
-        const wasmPath = new URL("mediapipe/wasm/", document.baseURI).href;
+        const wasmPath = new URL("mediapipe/wasm", document.baseURI).href;
         const fileset = await vision.FilesetResolver.forVisionTasks(wasmPath);
         startupStage = "loading the pose model";
         const landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
@@ -190,7 +201,8 @@ function PushUpCamera({ onClose, onSave }) {
 
 function App() {
   const [tab, setTab] = useState("Today");
-  const [day, setDay] = useState(12);
+  const day = getChallengeDay();
+  const daysInYear = getDaysInYear();
   const [logs, setLogs] = useState(readSavedLogs);
   const [modal, setModal] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -234,7 +246,7 @@ function App() {
     <header className="topbar"><a className="brand" href="#"><span className="brand-mark">R</span>REP<span>365</span></a><div className="avatar">SA</div></header>
     <main>
       <section className="welcome"><div><p className="eyebrow">YOUR DAILY EDGE</p><h1>Make today<br/> <em>count.</em></h1><p className="muted">Small wins. Every day. Together.</p></div><div className="streak"><Flame size={18}/><b>7</b><small>DAY STREAK</small></div></section>
-      <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / 365</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/365*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/365*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button><button className="icon-button" aria-label="Next day" onClick={()=>setDay(d=>Math.min(365,d+1))}><ChevronRight/></button></div><p className="hint">Your activity is saved on this device. Cloud sharing will be added separately.</p></section>
+      <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / {daysInYear}</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/365*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/daysInYear*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button></div><p className="hint">Your activity is saved on this device. Cloud sharing will be added separately.</p></section>
       <section className="section-head"><div><p className="eyebrow">KEEP MOVING</p><h2>Quick log</h2></div><button className="text-button" onClick={()=>setModal(true)}>All exercises <ChevronRight size={15}/></button></section>
       <div className="exercise-grid">{exercises.slice(0,4).map(item=>{const Icon=item.icon;return <button className="exercise-tile" key={item.name} onClick={()=>{setExercise(item.name);setAmount("10");setModal(true)}}><span className="exercise-icon"><Icon size={19}/></span><b>{item.name}</b><small>{item.group}</small></button>})}</div>
       <section className="section-head activity-title"><div><p className="eyebrow">YOUR PROGRESS</p><h2>Today so far</h2></div><span className="total">{total} <small>total units</small></span></section>
