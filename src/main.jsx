@@ -139,7 +139,15 @@ function PushUpCamera({ onClose, onSave }) {
           SecurityError: "Android WebView blocked camera access. Update Android System WebView and reopen REP365.",
           AbortError: "The camera could not start. Close other apps using the camera and try again."
         };
-        const detail = messages[err?.name] || err?.message || String(err) || "No technical error details were provided.";
+        const eventTarget = err?.target || err?.currentTarget;
+        const eventSource = eventTarget?.src || eventTarget?.href || eventTarget?.currentSrc;
+        const detail = messages[err?.name]
+          || err?.message
+          || err?.error?.message
+          || (err instanceof Event
+            ? `${err.type || "unknown"} event${eventSource ? ` from ${eventSource}` : ""}${eventTarget?.tagName ? ` on ${eventTarget.tagName}` : ""}`
+            : String(err))
+          || "No technical error details were provided.";
         if (streamRef.current) {
           setError(`The camera connected, but REP365 failed while ${startupStage}. Details: ${detail}`);
           setStatus("Camera is connected. Pose detection did not finish loading.");
