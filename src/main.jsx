@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createClient } from "@supabase/supabase-js";
-import { Activity, ArrowUpRight, Camera, Check, ChevronRight, Dumbbell, Flame, Footprints, HeartPulse, Home, Plus, Trophy, Users, X, Video, RotateCcw } from "lucide-react";
+import { Activity, ArrowUpRight, Camera, Check, ChevronRight, Copy, Dumbbell, Flame, Footprints, HeartPulse, Home, MapPin, Plus, Trophy, Users, X, Video, RotateCcw, Timer, Route } from "lucide-react";
+import { App as CapacitorApp } from "@capacitor/app";
 import "./style.css";
 
 const STORAGE_KEY = "rep365.activityLogs.v1";
@@ -118,10 +119,14 @@ function PushUpCamera({ onClose, onSave }) {
             const result = landmarkerRef.current.detectForVideo(currentVideo, performance.now());
             const points = result.landmarks?.[0];
             if (points) {
-              const left = [points[11], points[13], points[15]];
-              const right = [points[12], points[14], points[16]];
-              const visible = p => p && (p.visibility ?? 1) > 0.32;
-              const side = left.every(visible) ? left : right.every(visible) ? right : null;
+              const arms = [
+                [points[11], points[13], points[15]],
+                [points[12], points[14], points[16]]
+              ];
+              const confidence = arm => Math.min(...arm.map(p => p?.visibility ?? 0));
+              const usable = arms.filter(arm => arm.every(p => p && (p.visibility ?? 1) > 0.22))
+                .sort((a,b) => confidence(b)-confidence(a));
+              const side = usable[0];
               if (side) {
                 const [shoulder, elbow, wrist] = side;
                 const a = Math.atan2(shoulder.y - elbow.y, shoulder.x - elbow.x);
@@ -131,25 +136,25 @@ function PushUpCamera({ onClose, onSave }) {
                 const now = performance.now();
                 if (!startedRef.current) {
                   setPhase("Ready — tap Start set when positioned");
-                } else if (angle > 140) {
+                } else if (angle >= 132) {
                   downSinceRef.current = 0;
                   if (!upSinceRef.current) upSinceRef.current = now;
                   if (!stableSinceRef.current) stableSinceRef.current = now;
-                  if (now - stableSinceRef.current > 450 && phaseRef.current === "waiting") {
+                  if (now - stableSinceRef.current > 300 && phaseRef.current === "waiting") {
                     phaseRef.current = "up";
                     setPhase("Starting position detected — begin your first rep");
-                  } else if (phaseRef.current === "down" && now - upSinceRef.current > 180 && now - lastRepAtRef.current > 600) {
+                  } else if (phaseRef.current === "down" && now - upSinceRef.current > 110 && now - lastRepAtRef.current > 450) {
                     phaseRef.current = "up";
                     lastRepAtRef.current = now;
                     repsRef.current += 1;
                     setReps(repsRef.current);
                     setPhase("Rep counted — lower with control");
                   }
-                } else if (angle < 110) {
+                } else if (angle <= 124) {
                   stableSinceRef.current = 0;
                   upSinceRef.current = 0;
                   if (!downSinceRef.current) downSinceRef.current = now;
-                  if (phaseRef.current === "up" && now - downSinceRef.current > 180) {
+                  if (phaseRef.current === "up" && now - downSinceRef.current > 110) {
                     phaseRef.current = "down";
                     setPhase("Bottom position — push back up");
                   }
@@ -157,10 +162,10 @@ function PushUpCamera({ onClose, onSave }) {
                   stableSinceRef.current = 0;
                   downSinceRef.current = 0;
                   upSinceRef.current = 0;
-                  setPhase(phaseRef.current === "down" ? "Complete the push-up to the top" : "Move into your starting position");
+                  setPhase(phaseRef.current === "down" ? "Almost there — extend your arms" : "Move through the full range");
                 }
               } else {
-                setPhase("Move into side view — keep arm visible");
+                setPhase("Turn side-on and keep one shoulder, elbow and wrist visible");
               }
             } else {
               setPhase("No person detected — adjust camera position");
@@ -227,10 +232,63 @@ function PushUpCamera({ onClose, onSave }) {
       </div>
       {error ? <p className="camera-error">{error}</p> : <p className="hint">{status || "Loading pose detection…"}</p>}
       <div className="camera-stats"><div><strong>{reps}</strong><small>DETECTED REPS</small></div><div><strong>{phase}</strong><small>POSE STATUS</small></div></div>
-      <p className="hint">For best results, place your phone side-on with your full upper body visible. This is an early pose-estimation feature, so check the count yourself.</p>
+      <p className="hint">Place the phone side-on at roughly elbow height, far enough away to see your shoulder, elbow and wrist. One visible arm is enough; showing your whole body also helps future form checks.</p>
+      <div className="rep-adjust"><button type="button" className="secondary-action" onClick={()=>{repsRef.current=Math.max(0,repsRef.current-1);setReps(repsRef.current);}}>− Remove rep</button><button type="button" className="secondary-action" onClick={()=>{repsRef.current+=1;setReps(repsRef.current);}}>+ Add missed rep</button></div>
       <div className="camera-actions">{!started ? <button className="primary full" onClick={beginSet}><Check size={17}/> Start set</button> : <button className="secondary-action" onClick={beginSet}><RotateCcw size={16}/> Reset count</button>}<button className="primary full" onClick={finish}><Check size={17}/> Save {reps} reps</button></div>
     </section>
   </div>;
+}
+
+
+function haversineKm(a,b) {
+  const rad=n=>n*Math.PI/180, dLat=rad(b.lat-a.lat), dLon=rad(b.lon-a.lon);
+  const h=Math.sin(dLat/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLon/2)**2;
+  return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));
+}
+function RunTracker({onClose,onSave}) {
+  const [kind,setKind]=useState("Outdoor");
+  const [running,setRunning]=useState(false);
+  const [distance,setDistance]=useState(0);
+  const [elapsed,setElapsed]=useState(0);
+  const [manualDistance,setManualDistance]=useState("5");
+  const [manualMinutes,setManualMinutes]=useState("30");
+  const [gpsStatus,setGpsStatus]=useState("Ready to track");
+  const watchRef=useRef(null), lastPointRef=useRef(null), startRef=useRef(0), timerRef=useRef(null);
+  useEffect(()=>()=>{if(watchRef.current!==null)navigator.geolocation?.clearWatch(watchRef.current);if(timerRef.current)clearInterval(timerRef.current);},[]);
+  function start() {
+    if(kind==="Outdoor"&&!navigator.geolocation){setGpsStatus("GPS is unavailable on this device.");return;}
+    setDistance(0);setElapsed(0);lastPointRef.current=null;startRef.current=Date.now();setRunning(true);setGpsStatus(kind==="Outdoor"?"Waiting for GPS signal…":"Treadmill session in progress");
+    timerRef.current=setInterval(()=>setElapsed(Math.floor((Date.now()-startRef.current)/1000)),1000);
+    if(kind==="Outdoor") watchRef.current=navigator.geolocation.watchPosition(pos=>{
+      const {latitude,longitude,accuracy}=pos.coords;
+      if(accuracy>35){setGpsStatus("GPS accuracy is low — finding a clearer signal");return;}
+      const point={lat:latitude,lon:longitude};
+      if(lastPointRef.current){const segment=haversineKm(lastPointRef.current,point);if(segment>0.003&&segment<0.25)setDistance(v=>v+segment);}
+      lastPointRef.current=point;setGpsStatus("GPS tracking active");
+    },err=>setGpsStatus(err.code===1?"Location permission denied. Allow location access for REP365.":"GPS signal unavailable. Try an open outdoor area."),{enableHighAccuracy:true,maximumAge:1000,timeout:15000});
+  }
+  function stopAndSave(){
+    if(kind==="Outdoor"){
+      if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current);
+      watchRef.current=null;if(timerRef.current)clearInterval(timerRef.current);timerRef.current=null;
+      setRunning(false);const mins=Math.max(1,Math.round(elapsed/60));const km=Number(distance.toFixed(3));
+      if(km<=0){setGpsStatus("No distance recorded. Keep GPS active for longer before saving.");return;}
+      onSave(km,mins,"Outdoor");
+    } else {
+      const km=Number(manualDistance),mins=Number(manualMinutes);
+      if(!Number.isFinite(km)||km<=0||!Number.isFinite(mins)||mins<=0){setGpsStatus("Enter a valid distance and duration.");return;}
+      onSave(km,mins,"Treadmill");
+    }
+  }
+  const pace=distance>0?Math.floor(elapsed/60/distance)+":"+String(Math.floor((elapsed/60/distance%1)*60)).padStart(2,"0"):"—";
+  return <div className="modal-backdrop"><section className="camera-modal run-modal">
+    <div className="modal-top"><div><p className="eyebrow">RUN TRACKER</p><h2>{kind==="Outdoor"?"Outdoor run":"Treadmill run"}</h2></div><button className="icon-button" onClick={onClose}><X/></button></div>
+    <div className="mode-switch"><button type="button" className={kind==="Outdoor"?"chosen":""} onClick={()=>{if(!running)setKind("Outdoor")}}>Outdoor GPS</button><button type="button" className={kind==="Treadmill"?"chosen":""} onClick={()=>{if(!running)setKind("Treadmill")}}>Treadmill</button></div>
+    {kind==="Outdoor"?<div className="run-metrics"><div><strong>{distance.toFixed(2)}</strong><small>DISTANCE · KM</small></div><div><strong>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,"0")}</strong><small>TIME</small></div><div><strong>{pace}</strong><small>PACE · MIN/KM</small></div></div>:<div className="run-inputs"><label>Distance (km)<input type="number" min="0.01" step="0.01" value={manualDistance} onChange={e=>setManualDistance(e.target.value)}/></label><label>Duration (minutes)<input type="number" min="1" step="1" value={manualMinutes} onChange={e=>setManualMinutes(e.target.value)}/></label></div>}
+    <p className="hint">{gpsStatus}</p>
+    {!running?<button className="primary full" onClick={kind==="Outdoor"?start:stopAndSave}>{kind==="Outdoor"?"Start GPS run":"Save treadmill run"}</button>:<button className="primary full" onClick={stopAndSave}>Finish and save run</button>}
+    <button className="auth-toggle" onClick={onClose}>Cancel</button>
+  </section></div>;
 }
 
 function makeId() {
@@ -302,6 +360,7 @@ function App() {
   const [logs,setLogs]=useState(readSavedLogs),[modal,setModal]=useState(false),[cameraOpen,setCameraOpen]=useState(false);
   const [exercise,setExercise]=useState("Push-ups"),[amount,setAmount]=useState("12"),[mode,setMode]=useState("Practice");
   const [session,setSession]=useState(null),[profile,setProfile]=useState(null),[friends,setFriends]=useState([]);
+  const [runOpen,setRunOpen]=useState(false),[inviteLink,setInviteLink]=useState(""),[inviteBusy,setInviteBusy]=useState(false);
   const [incoming,setIncoming]=useState([]),[outgoing,setOutgoing]=useState([]),[friendSearch,setFriendSearch]=useState("");
   const [searchResults,setSearchResults]=useState([]),[friendActivity,setFriendActivity]=useState([]);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[syncStatus,setSyncStatus]=useState("Checking…");
@@ -356,11 +415,31 @@ function App() {
     else {setProfile(null);setFriends([]);setIncoming([]);setOutgoing([]);setFriendActivity([]);setSyncStatus(supabase?"Sign in to sync":"Cloud not configured");}
   },[user?.id]);
 
+  useEffect(()=>{
+    if(!user||!supabase)return;
+    let listener;
+    const accept=async(rawUrl)=>{
+      try{
+        const parsed=new URL(rawUrl);const token=parsed.searchParams.get("token")||parsed.pathname.split("/").filter(Boolean).pop();
+        if(!token)return;
+        const {error}=await supabase.rpc("accept_owner_invite",{invite_token:token});
+        if(error)throw error;
+        localStorage.removeItem("rep365.pendingInvite");
+        setNotice("Invitation accepted — you're now connected!");
+        await loadCloudData(user);
+      }catch(err){setNotice("Invitation could not be accepted: "+(err.message||"Please ask the inviter for a new link."));}
+    };
+    const pending=localStorage.getItem("rep365.pendingInvite");if(pending)accept(pending);
+    CapacitorApp.getLaunchUrl().then(result=>{if(result?.url){localStorage.setItem("rep365.pendingInvite",result.url);accept(result.url);}}).catch(()=>{});
+    CapacitorApp.addListener("appUrlOpen",event=>{localStorage.setItem("rep365.pendingInvite",event.url);accept(event.url);}).then(l=>{listener=l;});
+    return ()=>{listener?.remove();};
+  },[user?.id]);
+
   useEffect(()=>{if(tab==="Friends"&&user)loadCloudData(user);},[tab,user?.id]);
 
-  async function addLog(name,value,verified=false) {
+  async function addLog(name,value,verified=false,customUnit=null) {
     if(!Number.isFinite(value)||value<=0)return;
-    const item={id:makeId(),exercise:name,amount:value,unit:(exercises.find(e=>e.name===name)||exercises[0]).unit,mode:verified?"Verified":mode,verified,date:localDate(),createdAt:new Date().toISOString(),time:new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}),...(user?{userId:user.id}:{})};
+    const item={id:makeId(),exercise:name,amount:value,unit:customUnit||(exercises.find(e=>e.name===name)||exercises[0]).unit,mode:verified?"Verified":mode,verified,date:localDate(),createdAt:new Date().toISOString(),time:new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}),...(user?{userId:user.id}:{})};
     setLogs(old=>[item,...old]);
     if(user&&supabase){
       const q=await supabase.from("activity_logs").insert({id:item.id,user_id:user.id,exercise:item.exercise,amount:item.amount,unit:item.unit,mode:verified?"practice":mode.toLowerCase(),verified:item.verified,activity_date:item.date,created_at:item.createdAt});
@@ -394,7 +473,26 @@ function App() {
     catch(err){setNotice(err.message);}finally{setBusy(false);}
   }
   async function signOut(){await supabase.auth.signOut();setTab("Today");}
+  async function createInvite(){
+    setInviteBusy(true);setNotice("");
+    try{
+      const {data,error}=await supabase.rpc("create_owner_invite");
+      if(error)throw error;
+      const token=typeof data==="string"?data:data?.token||data?.invite_token;
+      if(!token)throw new Error("The invitation function returned no token. Run the REP365 invite SQL setup first.");
+      const link="rep365://invite?token="+encodeURIComponent(token);
+      setInviteLink(link);
+      try{await navigator.clipboard.writeText(link);setNotice("Private invitation link copied. Share it with your friend.");}
+      catch{setNotice("Invitation created. Copy the link below to share it.");}
+    }catch(err){setNotice(err.message||"Could not create invitation.");}
+    finally{setInviteBusy(false);}
+  }
   function saveLog(e){e.preventDefault();const value=Number(amount);if(!Number.isFinite(value)||value<=0)return;addLog(exercise,value,false);setModal(false);}
+  function saveRun(km,minutes,kind){
+    const pace=Math.floor(minutes/km)+":"+String(Math.round((minutes/km%1)*60)).padStart(2,"0");
+    addLog(kind+" Run · "+minutes+" min · "+pace+"/km",km,false,"km");
+    setRunOpen(false);setNotice(kind+" run saved — "+km.toFixed(2)+" km.");
+  }
 
   if(!supabase)return <div className="auth-wrap"><div className="auth-card"><h2>Cloud setup required</h2><p>Supabase connection details were not included in this build. Please rebuild the APK from the latest GitHub Actions run.</p></div></div>;
   if(!user)return <AuthPanel/>;
@@ -402,7 +500,7 @@ function App() {
   const friendIds=friends.map(x=>x.id),visibleFriendActivity=friendActivity.filter(x=>friendIds.includes(x.userId));
   return <div className="app-shell">
     <header className="topbar"><a className="brand" href="#"><span className="brand-mark">R</span>REP<span>365</span></a><div className="account-chip"><span>{profile?.display_name||user.email}</span><button onClick={signOut}>Sign out</button></div></header>
-    <main>
+    {tab==="Today"&&<main>
       <section className="welcome"><div><p className="eyebrow">YOUR DAILY EDGE</p><h1>Make today<br/><em>count.</em></h1><p className="muted">Small wins. Every day. Together.</p></div><div className="streak"><Flame size={18}/><b>{streak}</b><small>DAY STREAK</small></div></section>
       <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / {daysInYear}</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/daysInYear*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/daysInYear*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button></div><p className="hint">Challenge day follows the calendar year. Cloud status: {syncStatus}.</p></section>
       <section className="section-head"><div><p className="eyebrow">KEEP MOVING</p><h2>Quick log</h2></div><button className="text-button" onClick={()=>setModal(true)}>All exercises <ChevronRight size={15}/></button></section>
@@ -411,9 +509,11 @@ function App() {
       <div className="activity-list">{todayLogs.slice(0,8).map(item=><div className="activity-row" key={item.id}><span className="tick"><Check size={16}/></span><div><b>{item.exercise}{item.verified?" · AI checked":""}</b><small>{item.time} · {item.mode||"Practice"}</small></div><strong>{item.amount} <small>{item.unit}</small></strong></div>)}{todayLogs.length===0&&<p className="hint">No activities logged today. Start with a quick session.</p>}</div>
       <section className="friend-card"><div className="friend-avatars"><span>YOU</span><span>{friends[0]?.username?.slice(0,2).toUpperCase()||"FR"}</span></div><div><b>{friends.length?friends.length+" friend(s) connected.":"Better together."}</b><p>Find friends and compare training progress.</p></div><button onClick={()=>setTab("Friends")}><Users size={17}/></button></section>
       {notice&&<p className="notice-line">{notice}</p>}
-    </main>
+    </main>}
     <nav className="bottom-nav">{[{name:"Today",icon:Home},{name:"Activity",icon:Activity},{name:"Friends",icon:Users},{name:"Stats",icon:Trophy}].map(item=>{const Icon=item.icon;return <button className={tab===item.name?"active":""} key={item.name} onClick={()=>setTab(item.name)}><Icon size={19}/><span>{item.name}</span></button>})}</nav>
-    {tab==="Friends"&&<div className="tab-note friends-panel"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">YOUR TRAINING CIRCLE</p><h2>Friends</h2><button className="auth-toggle" onClick={()=>loadCloudData(user)}>Refresh friends and activity</button>
+    {tab==="Friends"&&<div className="tab-note friends-panel"><p className="eyebrow">YOUR TRAINING CIRCLE</p><h2>Friends</h2>
+      {user.id==="0871694f-a6b6-4760-a3ab-c4335d315965"&&<section className="invite-card"><h3>Invite your training partner</h3><p>Only the REP365 owner account can generate private invitations. Your friend must install the app before opening the invite link.</p><button className="primary full" onClick={createInvite} disabled={inviteBusy}><Users size={16}/>{inviteBusy?"Creating invite…":"Create private invite link"}</button>{inviteLink&&<div className="invite-link"><code>{inviteLink}</code><button onClick={()=>navigator.clipboard?.writeText(inviteLink)} aria-label="Copy invitation link"><Copy size={16}/></button></div>}<a className="download-link" href="https://github.com/Syed-Ali-06/REP365/releases/latest/download/REP365.apk" target="_blank" rel="noreferrer">Download REP365 APK</a><p className="hint">Share the APK download and invitation link. After installing, your friend opens the invitation link to connect.</p></section>}
+      <button className="auth-toggle" onClick={()=>loadCloudData(user)}>Refresh friends and activity</button>
       <form className="friend-search" onSubmit={searchFriends}><input value={friendSearch} onChange={e=>setFriendSearch(e.target.value)} placeholder="Search username"/><button className="primary" disabled={busy}>Find</button></form>
       {searchResults.map(person=><div className="friend-entry" key={person.id}><div><b>{person.display_name||person.username}</b><small>@{person.username}</small></div><button onClick={()=>sendRequest(person)} disabled={busy}>Add friend</button></div>)}
       {incoming.length>0&&<><h3>Friend requests</h3>{incoming.map(row=><div className="friend-entry" key={row.id}><div><b>Incoming request</b><small>Respond to connect</small></div><span><button onClick={()=>respond(row,"accepted")} disabled={busy}>Accept</button><button className="reject" onClick={()=>respond(row,"rejected")} disabled={busy}>Decline</button></span></div>)}</>}
@@ -423,10 +523,11 @@ function App() {
       <h3>Friends' recent activity</h3>{visibleFriendActivity.slice(0,12).map(item=><div className="friend-entry" key={item.id}><div><b>{friends.find(f=>f.id===item.userId)?.display_name||"Friend"} · {item.exercise}</b><small>{item.date} · {item.time}</small></div><strong>{item.amount} {item.unit}</strong></div>)}
       {notice&&<p className="notice-line">{notice}</p>}
     </div>}
-    {tab==="Activity"&&<div className="tab-note"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">YOUR HISTORY</p><h2>Recent activity</h2>{logs.slice(0,12).map(item=><p key={item.id}>{item.date} · {item.exercise}: {item.amount} {item.unit}</p>)}</div>}
-    {tab==="Stats"&&<div className="tab-note"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">YOUR PROGRESS</p><h2>Stats</h2><p>{logs.length} logged sessions · {friends.length} friends</p><p>Challenge day {day} of {daysInYear}.</p></div>}
+    {tab==="Activity"&&<div className="tab-note page-panel"><p className="eyebrow">YOUR HISTORY</p><h2>Activity</h2><button className="primary full" onClick={()=>setRunOpen(true)}><Route size={17}/> Track a run or jog</button><h3>Recent sessions</h3>{logs.map(item=><div className="activity-row" key={item.id}><span className="tick"><Check size={16}/></span><div><b>{item.exercise}</b><small>{item.date} · {item.time||""}</small></div><strong>{item.amount} <small>{item.unit}</small></strong></div>)}</div>}
+    {tab==="Stats"&&<div className="tab-note page-panel"><p className="eyebrow">YOUR PROGRESS</p><h2>Stats</h2><div className="stats-grid"><div><strong>{logs.length}</strong><small>SESSIONS</small></div><div><strong>{friends.length}</strong><small>FRIENDS</small></div><div><strong>{streak}</strong><small>DAY STREAK</small></div><div><strong>{logs.filter(x=>x.unit==="km").reduce((a,x)=>a+Number(x.amount),0).toFixed(1)}</strong><small>KM LOGGED</small></div></div><p>Challenge day {day} of {daysInYear}.</p><h3>Recent personal records</h3>{logs.slice(0,5).map(x=><p key={x.id}>{x.exercise}: {x.amount} {x.unit}</p>)}</div>}
     {modal&&<div className="modal-backdrop" onClick={()=>setModal(false)}><form className="log-modal" onSubmit={saveLog} onClick={e=>e.stopPropagation()}><div className="modal-top"><div><p className="eyebrow">RECORD A SESSION</p><h2>Log activity</h2></div><button type="button" className="icon-button" onClick={()=>setModal(false)}><X/></button></div><label>Exercise<select value={exercise} onChange={e=>setExercise(e.target.value)}>{exercises.map(x=><option key={x.name}>{x.name}</option>)}</select></label><label>Amount ({selected.unit})<input type="number" min="1" step="1" value={amount} onChange={e=>setAmount(e.target.value)} required/></label><div className="mode-switch"><button type="button" className={mode==="Practice"?"chosen":""} onClick={()=>setMode("Practice")}>Practice</button><button type="button" className={mode==="Official"?"chosen":""} onClick={()=>setMode("Official")}>Official</button></div><p className="hint">Activities sync to your account when online. Camera verification is experimental.</p>{exercise==="Push-ups"&&<button type="button" className="secondary-action" onClick={()=>{setModal(false);setCameraOpen(true)}}><Video size={17}/> Verify push-ups with camera</button>}<button className="primary full" type="submit"><Plus size={17}/> Save activity</button></form></div>}
     {cameraOpen&&<PushUpCamera onClose={()=>setCameraOpen(false)} onSave={count=>{if(count>0)addLog("Push-ups",count,true)}}/>}
+    {runOpen&&<RunTracker onClose={()=>setRunOpen(false)} onSave={saveRun}/>} 
     {busy&&<div className="sync-indicator">Syncing…</div>}
   </div>;
 }
