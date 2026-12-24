@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { createClient } from "@supabase/supabase-js";
 import { Activity, ArrowUpRight, Camera, Check, ChevronRight, Dumbbell, Flame, Footprints, HeartPulse, Home, Plus, Trophy, Users, X, Video, RotateCcw } from "lucide-react";
 import "./style.css";
 
@@ -199,64 +200,180 @@ function PushUpCamera({ onClose, onSave }) {
   </div>;
 }
 
+function makeId() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16);
+  });
+}
+function localDate() {
+  const d = new Date();
+  return [d.getFullYear(), String(d.getMonth()+1).padStart(2,"0"), String(d.getDate()).padStart(2,"0")].join("-");
+}
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const supabase = supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
+
+function AuthPanel() {
+  const [signup,setSignup]=useState(false),[email,setEmail]=useState(""),[password,setPassword]=useState("");
+  const [username,setUsername]=useState(""),[displayName,setDisplayName]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+  async function submit(e) {
+    e.preventDefault();setBusy(true);setMessage("");
+    try {
+      if(!supabase) throw new Error("Cloud connection is missing from this build.");
+      if(signup) {
+        const clean=username.trim().toLowerCase().replace(/[^a-z0-9_]/g,"");
+        if(clean.length<3) throw new Error("Username must contain at least 3 letters, numbers or underscores.");
+        const {data,error}=await supabase.auth.signUp({email:email.trim(),password,options:{data:{username:clean,display_name:displayName.trim()||clean}}});
+        if(error) throw error;
+        setMessage(data.session?"Account created. Signing you in…":"Account created. Check your email to confirm it, then sign in.");
+      } else {
+        const {error}=await supabase.auth.signInWithPassword({email:email.trim(),password});
+        if(error) throw error;
+      }
+    } catch(err) {setMessage(err.message||"Could not complete account request.");}
+    finally {setBusy(false);}
+  }
+  return <div className="auth-wrap"><div className="auth-card"><p className="eyebrow">YOUR REP365 ACCOUNT</p><h2>{signup?"Create your account":"Welcome back"}</h2><p className="hint">Sign in to save workouts to the cloud and connect with friends.</p>
+    <form onSubmit={submit}>
+      {signup&&<><label>Display name<input value={displayName} onChange={e=>setDisplayName(e.target.value)} placeholder="Your name"/></label><label>Username<input value={username} onChange={e=>setUsername(e.target.value)} placeholder="e.g. rep365user" required/></label></>}
+      <label>Email address<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="you@example.com"/></label>
+      <label>Password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} minLength="6" required placeholder="At least 6 characters"/></label>
+      {message&&<p className="auth-message">{message}</p>}
+      <button className="primary full" disabled={busy}>{busy?"Please wait…":signup?"Create account":"Sign in"}</button>
+    </form>
+    <button className="auth-toggle" onClick={()=>{setSignup(!signup);setMessage("");}}>{signup?"Already registered? Sign in":"New to REP365? Create an account"}</button>
+  </div></div>;
+}
+
 function App() {
-  const [tab, setTab] = useState("Today");
-  const day = getChallengeDay();
-  const daysInYear = getDaysInYear();
-  const [logs, setLogs] = useState(readSavedLogs);
-  const [modal, setModal] = useState(false);
-  const [cameraOpen, setCameraOpen] = useState(false);
-  const [exercise, setExercise] = useState("Push-ups");
-  const [amount, setAmount] = useState("12");
-  const [mode, setMode] = useState("Practice");
-  const total = useMemo(() => logs.filter(item => item.date === new Date().toISOString().slice(0, 10)).reduce((n, item) => n + Number(item.amount), 0), [logs]);
-  const selected = exercises.find(e => e.name === exercise) || exercises[0];
+  const [tab,setTab]=useState("Today"),day=getChallengeDay(),daysInYear=getDaysInYear();
+  const [logs,setLogs]=useState(readSavedLogs),[modal,setModal]=useState(false),[cameraOpen,setCameraOpen]=useState(false);
+  const [exercise,setExercise]=useState("Push-ups"),[amount,setAmount]=useState("12"),[mode,setMode]=useState("Practice");
+  const [session,setSession]=useState(null),[profile,setProfile]=useState(null),[friends,setFriends]=useState([]);
+  const [incoming,setIncoming]=useState([]),[outgoing,setOutgoing]=useState([]),[friendSearch,setFriendSearch]=useState("");
+  const [searchResults,setSearchResults]=useState([]),[friendActivity,setFriendActivity]=useState([]);
+  const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[syncStatus,setSyncStatus]=useState("Checking…");
+  const user=session?.user||null;
+  const selected=exercises.find(e=>e.name===exercise)||exercises[0];
+  const todayLogs=logs.filter(item=>item.date===localDate()&&(!item.userId||!user||item.userId===user.id));
+  const total=todayLogs.reduce((n,item)=>n+Number(item.amount),0);
 
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(logs)); }
-    catch (err) { console.error("Could not save REP365 activity logs", err); }
-  }, [logs]);
+  useEffect(()=>{try{localStorage.setItem(STORAGE_KEY,JSON.stringify(logs));}catch(err){console.error(err);}},[logs]);
+  useEffect(()=>{
+    if(!supabase){setSyncStatus("Cloud not configured");return;}
+    supabase.auth.getSession().then(({data})=>setSession(data.session));
+    const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,next)=>setSession(next));
+    return ()=>subscription.unsubscribe();
+  },[]);
 
-  function addLog(name, value, verified = false) {
-    if (!Number.isFinite(value) || value <= 0) return;
-    const item = {
-      id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
-      exercise: name,
-      amount: value,
-      unit: (exercises.find(e => e.name === name) || exercises[0]).unit,
-      mode: verified ? "Verified" : mode,
-      verified,
-      date: new Date().toISOString().slice(0, 10),
-      createdAt: new Date().toISOString(),
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    };
-    setLogs(items => [item, ...items]);
+  async function loadCloudData(currentUser) {
+    if(!supabase||!currentUser)return;
+    setBusy(true);
+    try {
+      const [p,f]=await Promise.all([
+        supabase.from("profiles").select("id,username,display_name").eq("id",currentUser.id).maybeSingle(),
+        supabase.from("friendships").select("*").or("requester_id.eq."+currentUser.id+",addressee_id.eq."+currentUser.id)
+      ]);
+      if(p.error)throw p.error;if(f.error)throw f.error;
+      setProfile(p.data);
+      const rows=f.data||[],accepted=rows.filter(x=>x.status==="accepted");
+      setIncoming(rows.filter(x=>x.status==="pending"&&x.addressee_id===currentUser.id));
+      setOutgoing(rows.filter(x=>x.status==="pending"&&x.requester_id===currentUser.id));
+      const ids=accepted.map(x=>x.requester_id===currentUser.id?x.addressee_id:x.requester_id);
+      let people=[];
+      if(ids.length){const q=await supabase.from("profiles").select("id,username,display_name").in("id",ids);if(q.error)throw q.error;people=q.data||[];}
+      setFriends(people);
+      const q=await supabase.from("activity_logs").select("*").order("created_at",{ascending:false}).limit(500);
+      if(q.error)throw q.error;
+      const cloud=(q.data||[]).map(r=>({id:r.id,userId:r.user_id,exercise:r.exercise,amount:r.amount,unit:r.unit,mode:r.mode==="official"?"Official":"Practice",verified:r.verified,date:r.activity_date,createdAt:r.created_at,time:new Date(r.created_at).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}));
+      const local=readSavedLogs().filter(x=>!x.userId||x.userId===currentUser.id);
+      const missing=local.filter(x=>!cloud.some(y=>y.id===x.id));
+      if(missing.length){
+        const payload=missing.map(x=>({id:x.id,user_id:currentUser.id,exercise:x.exercise,amount:Number(x.amount),unit:x.unit||"reps",mode:(x.mode||"Practice").toLowerCase()==="official"?"official":"practice",verified:Boolean(x.verified),activity_date:x.date||localDate(),created_at:x.createdAt||new Date().toISOString()}));
+        const up=await supabase.from("activity_logs").upsert(payload,{onConflict:"id"});if(up.error)throw up.error;
+      }
+      setLogs([...cloud.filter(x=>x.userId===currentUser.id),...missing.map(x=>({...x,userId:currentUser.id}))].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)));
+      setFriendActivity(cloud.filter(x=>x.userId!==currentUser.id));
+      setSyncStatus("Synced");setNotice("");
+    } catch(err){setSyncStatus("Sync issue");setNotice(err.message||"Could not sync data.");}
+    finally{setBusy(false);}
   }
+  useEffect(()=>{
+    if(user)loadCloudData(user);
+    else {setProfile(null);setFriends([]);setIncoming([]);setOutgoing([]);setFriendActivity([]);setSyncStatus(supabase?"Sign in to sync":"Cloud not configured");}
+  },[user?.id]);
 
-  function saveLog(e) {
-    e.preventDefault();
-    const value = Number(amount);
-    if (!Number.isFinite(value) || value <= 0) return;
-    addLog(exercise, value, false);
-    setModal(false);
+  async function addLog(name,value,verified=false) {
+    if(!Number.isFinite(value)||value<=0)return;
+    const item={id:makeId(),exercise:name,amount:value,unit:(exercises.find(e=>e.name===name)||exercises[0]).unit,mode:verified?"Verified":mode,verified,date:localDate(),createdAt:new Date().toISOString(),time:new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}),...(user?{userId:user.id}:{})};
+    setLogs(old=>[item,...old]);
+    if(user&&supabase){
+      const q=await supabase.from("activity_logs").insert({id:item.id,user_id:user.id,exercise:item.exercise,amount:item.amount,unit:item.unit,mode:verified?"practice":mode.toLowerCase(),verified:item.verified,activity_date:item.date,created_at:item.createdAt});
+      if(q.error){setNotice("Saved on this device, but cloud upload failed: "+q.error.message);setSyncStatus("Not synced");}else setSyncStatus("Synced");
+    }
   }
+  async function searchFriends(e) {
+    e.preventDefault();setNotice("");setBusy(true);
+    try{
+      const term=friendSearch.trim().replace(/[%_]/g,"");
+      if(!term)throw new Error("Enter your friend's username.");
+      const q=await supabase.from("profiles").select("id,username,display_name").ilike("username",term+"%").neq("id",user.id).limit(10);
+      if(q.error)throw q.error;setSearchResults(q.data||[]);
+      if(!q.data?.length)setNotice("No matching username found. Check the spelling.");
+    }catch(err){setNotice(err.message);}finally{setBusy(false);}
+  }
+  async function sendRequest(person) {
+    setBusy(true);setNotice("");
+    try{
+      const q=await supabase.from("friendships").select("id,status").or("and(requester_id.eq."+user.id+",addressee_id.eq."+person.id+"),and(requester_id.eq."+person.id+",addressee_id.eq."+user.id+")");
+      if(q.error)throw q.error;
+      if(q.data?.length){setNotice("A request or friendship already exists.");return;}
+      const r=await supabase.from("friendships").insert({requester_id:user.id,addressee_id:person.id,status:"pending"});
+      if(r.error)throw r.error;
+      setNotice("Friend request sent to @"+person.username);setSearchResults([]);await loadCloudData(user);
+    }catch(err){setNotice(err.message);}finally{setBusy(false);}
+  }
+  async function respond(row,status) {
+    setBusy(true);setNotice("");
+    try{const q=await supabase.from("friendships").update({status}).eq("id",row.id);if(q.error)throw q.error;await loadCloudData(user);}
+    catch(err){setNotice(err.message);}finally{setBusy(false);}
+  }
+  async function signOut(){await supabase.auth.signOut();setTab("Today");}
+  function saveLog(e){e.preventDefault();const value=Number(amount);if(!Number.isFinite(value)||value<=0)return;addLog(exercise,value,false);setModal(false);}
 
-  const todayLogs = logs.filter(item => item.date === new Date().toISOString().slice(0, 10));
+  if(!supabase)return <div className="auth-wrap"><div className="auth-card"><h2>Cloud setup required</h2><p>Supabase connection details were not included in this build. Please rebuild the APK from the latest GitHub Actions run.</p></div></div>;
+  if(!user)return <AuthPanel/>;
+
+  const friendIds=friends.map(x=>x.id),visibleFriendActivity=friendActivity.filter(x=>friendIds.includes(x.userId));
   return <div className="app-shell">
-    <header className="topbar"><a className="brand" href="#"><span className="brand-mark">R</span>REP<span>365</span></a><div className="avatar">SA</div></header>
+    <header className="topbar"><a className="brand" href="#"><span className="brand-mark">R</span>REP<span>365</span></a><div className="account-chip"><span>{profile?.display_name||user.email}</span><button onClick={signOut}>Sign out</button></div></header>
     <main>
-      <section className="welcome"><div><p className="eyebrow">YOUR DAILY EDGE</p><h1>Make today<br/> <em>count.</em></h1><p className="muted">Small wins. Every day. Together.</p></div><div className="streak"><Flame size={18}/><b>7</b><small>DAY STREAK</small></div></section>
-      <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / {daysInYear}</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/daysInYear*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/daysInYear*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button></div><p className="hint">Your activity is saved on this device. Cloud sharing will be added separately.</p></section>
+      <section className="welcome"><div><p className="eyebrow">YOUR DAILY EDGE</p><h1>Make today<br/><em>count.</em></h1><p className="muted">Small wins. Every day. Together.</p></div><div className="streak"><Flame size={18}/><b>7</b><small>DAY STREAK</small></div></section>
+      <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / {daysInYear}</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/daysInYear*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/daysInYear*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button></div><p className="hint">Challenge day follows the calendar year. Cloud status: {syncStatus}.</p></section>
       <section className="section-head"><div><p className="eyebrow">KEEP MOVING</p><h2>Quick log</h2></div><button className="text-button" onClick={()=>setModal(true)}>All exercises <ChevronRight size={15}/></button></section>
       <div className="exercise-grid">{exercises.slice(0,4).map(item=>{const Icon=item.icon;return <button className="exercise-tile" key={item.name} onClick={()=>{setExercise(item.name);setAmount("10");setModal(true)}}><span className="exercise-icon"><Icon size={19}/></span><b>{item.name}</b><small>{item.group}</small></button>})}</div>
       <section className="section-head activity-title"><div><p className="eyebrow">YOUR PROGRESS</p><h2>Today so far</h2></div><span className="total">{total} <small>total units</small></span></section>
-      <div className="activity-list">{todayLogs.slice(0,8).map(item=><div className="activity-row" key={item.id}><span className="tick"><Check size={16}/></span><div><b>{item.exercise}{item.verified ? " · AI checked" : ""}</b><small>{item.time} · {item.mode || "Practice"}</small></div><strong>{item.amount} <small>{item.unit}</small></strong></div>)}{todayLogs.length===0 && <p className="hint">No activities logged today. Start with a quick session.</p>}</div>
-      <section className="friend-card"><div className="friend-avatars"><span>SA</span><span>FR</span></div><div><b>Better together.</b><p>Challenge a friend and keep each other moving.</p></div><button onClick={()=>setTab("Friends")}><Users size={17}/></button></section>
+      <div className="activity-list">{todayLogs.slice(0,8).map(item=><div className="activity-row" key={item.id}><span className="tick"><Check size={16}/></span><div><b>{item.exercise}{item.verified?" · AI checked":""}</b><small>{item.time} · {item.mode||"Practice"}</small></div><strong>{item.amount} <small>{item.unit}</small></strong></div>)}{todayLogs.length===0&&<p className="hint">No activities logged today. Start with a quick session.</p>}</div>
+      <section className="friend-card"><div className="friend-avatars"><span>YOU</span><span>{friends[0]?.username?.slice(0,2).toUpperCase()||"FR"}</span></div><div><b>{friends.length?friends.length+" friend(s) connected.":"Better together."}</b><p>Find friends and compare training progress.</p></div><button onClick={()=>setTab("Friends")}><Users size={17}/></button></section>
+      {notice&&<p className="notice-line">{notice}</p>}
     </main>
     <nav className="bottom-nav">{[{name:"Today",icon:Home},{name:"Activity",icon:Activity},{name:"Friends",icon:Users},{name:"Stats",icon:Trophy}].map(item=>{const Icon=item.icon;return <button className={tab===item.name?"active":""} key={item.name} onClick={()=>setTab(item.name)}><Icon size={19}/><span>{item.name}</span></button>})}</nav>
-    {tab!=="Today" && <div className="tab-note"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">{tab.toUpperCase()}</p><h2>{tab==="Friends"?"Your training circle":tab==="Stats"?"Your progress":"Recent activity"}</h2><p>{tab==="Activity" ? "Your recent sessions are saved on this device." : "Shared accounts, live leaderboards and synced stats still need backend integration."}</p>{tab==="Activity" && logs.slice(0,10).map(item=><p key={item.id}>{item.date} · {item.exercise}: {item.amount} {item.unit}</p>)}</div>}
-    {modal && <div className="modal-backdrop" onClick={()=>setModal(false)}><form className="log-modal" onSubmit={saveLog} onClick={e=>e.stopPropagation()}><div className="modal-top"><div><p className="eyebrow">RECORD A SESSION</p><h2>Log activity</h2></div><button type="button" className="icon-button" onClick={()=>setModal(false)}><X/></button></div><label>Exercise<select value={exercise} onChange={e=>setExercise(e.target.value)}>{exercises.map(x=><option key={x.name}>{x.name}</option>)}</select></label><label>Amount ({selected.unit})<input type="number" min="1" step="1" value={amount} onChange={e=>setAmount(e.target.value)} required/></label><div className="mode-switch"><button type="button" className={mode==="Practice"?"chosen":""} onClick={()=>setMode("Practice")}>Practice</button><button type="button" className={mode==="Official"?"chosen":""} onClick={()=>setMode("Official")}>Official</button></div><p className="hint">Manual entries are saved locally. Camera verification is an experimental feature and may miscount reps.</p>{exercise==="Push-ups" && <button type="button" className="secondary-action" onClick={()=>{setModal(false);setCameraOpen(true)}}><Video size={17}/> Verify push-ups with camera</button>}<button className="primary full" type="submit"><Plus size={17}/> Save activity</button></form></div>}
-    {cameraOpen && <PushUpCamera onClose={()=>setCameraOpen(false)} onSave={count=>{if(count>0)addLog("Push-ups",count,true)}}/>}
+    {tab==="Friends"&&<div className="tab-note friends-panel"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">YOUR TRAINING CIRCLE</p><h2>Friends</h2>
+      <form className="friend-search" onSubmit={searchFriends}><input value={friendSearch} onChange={e=>setFriendSearch(e.target.value)} placeholder="Search username"/><button className="primary" disabled={busy}>Find</button></form>
+      {searchResults.map(person=><div className="friend-entry" key={person.id}><div><b>{person.display_name||person.username}</b><small>@{person.username}</small></div><button onClick={()=>sendRequest(person)} disabled={busy}>Add friend</button></div>)}
+      {incoming.length>0&&<><h3>Friend requests</h3>{incoming.map(row=><div className="friend-entry" key={row.id}><div><b>Incoming request</b><small>Respond to connect</small></div><span><button onClick={()=>respond(row,"accepted")} disabled={busy}>Accept</button><button className="reject" onClick={()=>respond(row,"rejected")} disabled={busy}>Decline</button></span></div>)}</>}
+      {outgoing.length>0&&<><h3>Sent requests</h3>{outgoing.map(row=><div className="friend-entry" key={row.id}><div><b>Pending request</b><small>Awaiting response</small></div></div>)}</>}
+      <h3>Connected friends ({friends.length})</h3>{friends.map(person=><div className="friend-entry" key={person.id}><div><b>{person.display_name||person.username}</b><small>@{person.username}</small></div><span className="connected-label">Connected</span></div>)}
+      {friends.length===0&&incoming.length===0&&<p className="hint">Search for your friend's username to send an invitation.</p>}
+      <h3>Friends' recent activity</h3>{visibleFriendActivity.slice(0,12).map(item=><div className="friend-entry" key={item.id}><div><b>{friends.find(f=>f.id===item.userId)?.display_name||"Friend"} · {item.exercise}</b><small>{item.date} · {item.time}</small></div><strong>{item.amount} {item.unit}</strong></div>)}
+      {notice&&<p className="notice-line">{notice}</p>}
+    </div>}
+    {tab==="Activity"&&<div className="tab-note"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">YOUR HISTORY</p><h2>Recent activity</h2>{logs.slice(0,12).map(item=><p key={item.id}>{item.date} · {item.exercise}: {item.amount} {item.unit}</p>)}</div>}
+    {tab==="Stats"&&<div className="tab-note"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">YOUR PROGRESS</p><h2>Stats</h2><p>{logs.length} logged sessions · {friends.length} friends</p><p>Challenge day {day} of {daysInYear}.</p></div>}
+    {modal&&<div className="modal-backdrop" onClick={()=>setModal(false)}><form className="log-modal" onSubmit={saveLog} onClick={e=>e.stopPropagation()}><div className="modal-top"><div><p className="eyebrow">RECORD A SESSION</p><h2>Log activity</h2></div><button type="button" className="icon-button" onClick={()=>setModal(false)}><X/></button></div><label>Exercise<select value={exercise} onChange={e=>setExercise(e.target.value)}>{exercises.map(x=><option key={x.name}>{x.name}</option>)}</select></label><label>Amount ({selected.unit})<input type="number" min="1" step="1" value={amount} onChange={e=>setAmount(e.target.value)} required/></label><div className="mode-switch"><button type="button" className={mode==="Practice"?"chosen":""} onClick={()=>setMode("Practice")}>Practice</button><button type="button" className={mode==="Official"?"chosen":""} onClick={()=>setMode("Official")}>Official</button></div><p className="hint">Activities sync to your account when online. Camera verification is experimental.</p>{exercise==="Push-ups"&&<button type="button" className="secondary-action" onClick={()=>{setModal(false);setCameraOpen(true)}}><Video size={17}/> Verify push-ups with camera</button>}<button className="primary full" type="submit"><Plus size={17}/> Save activity</button></form></div>}
+    {cameraOpen&&<PushUpCamera onClose={()=>setCameraOpen(false)} onSave={count=>{if(count>0)addLog("Push-ups",count,true)}}/>}
+    {busy&&<div className="sync-indicator">Syncing…</div>}
   </div>;
 }
 createRoot(document.getElementById("root")).render(<App />);
