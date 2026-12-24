@@ -13,6 +13,13 @@ create table if not exists public.owner_invites (
 alter table public.owner_invites enable row level security;
 revoke all on public.owner_invites from anon, authenticated;
 
+-- Only the designated owner may initiate new friend requests from the app.
+drop policy if exists "Users send friend requests" on public.friendships;
+drop policy if exists "Only REP365 owner can send friend requests" on public.friendships;
+create policy "Only REP365 owner can send friend requests"
+on public.friendships for insert to authenticated
+with check (auth.uid() = '0871694f-a6b6-4760-a3ab-c4335d315965'::uuid);
+
 create or replace function public.create_owner_invite()
 returns uuid
 language plpgsql
