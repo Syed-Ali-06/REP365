@@ -493,7 +493,7 @@ function App() {
       if(error)throw error;
       const token=typeof data==="string"?data:data?.token||data?.invite_token;
       if(!token)throw new Error("The invitation function returned no token. Run the REP365 invite SQL setup first.");
-      const link="rep365://invite?token="+encodeURIComponent(token);
+      const link="https://syed-ali-06.github.io/REP365/invite.html?token="+encodeURIComponent(token);
       setInviteLink(link);
       try{await navigator.clipboard.writeText(link);setNotice("Private invitation link copied. Share it with your friend.");}
       catch{setNotice("Invitation created. Copy the link below to share it.");}
