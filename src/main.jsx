@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, ArrowUpRight, Camera, Check, ChevronRight, Dumbbell, Flame, Footprints, HeartPulse, Home, Plus, Trophy, Users, X } from "lucide-react";
+import { Activity, ArrowUpRight, Camera, Check, ChevronRight, Dumbbell, Flame, Footprints, HeartPulse, Home, Plus, Trophy, Users, X, Video, RotateCcw } from "lucide-react";
 import "./style.css";
 
+const STORAGE_KEY = "rep365.activityLogs.v1";
 const exercises = [
   { name: "Push-ups", icon: Dumbbell, unit: "reps", group: "Strength" },
   { name: "Squats", icon: Activity, unit: "reps", group: "Strength" },
@@ -16,37 +17,199 @@ const exercises = [
   { name: "Pull-ups", icon: Dumbbell, unit: "reps", group: "Strength" }
 ];
 
+function readSavedLogs() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    const parsed = saved ? JSON.parse(saved) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function PushUpCamera({ onClose, onSave }) {
+  const videoRef = useRef(null);
+  const landmarkerRef = useRef(null);
+  const streamRef = useRef(null);
+  const frameRef = useRef(null);
+  const lastVideoTimeRef = useRef(-1);
+  const phaseRef = useRef("up");
+  const repsRef = useRef(0);
+  const [reps, setReps] = useState(0);
+  const [phase, setPhase] = useState("Position yourself");
+  const [status, setStatus] = useState("Preparing camera and pose detection…");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    async function start() {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error("Camera access is not available. Check that you're using the installed REP365 app and have granted camera permission.");
+        }
+        const vision = await import("@mediapipe/tasks-vision");
+        const fileset = await vision.FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm"
+        );
+        const landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
+          baseOptions: {
+            modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+            delegate: "GPU"
+          },
+          runningMode: "VIDEO",
+          numPoses: 1
+        }).catch(() => vision.PoseLandmarker.createFromOptions(fileset, {
+          baseOptions: {
+            modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
+          },
+          runningMode: "VIDEO",
+          numPoses: 1
+        }));
+        if (cancelled) { landmarker.close(); return; }
+        landmarkerRef.current = landmarker;
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }
+        });
+        if (cancelled) { stream.getTracks().forEach(track => track.stop()); return; }
+        streamRef.current = stream;
+        const video = videoRef.current;
+        video.srcObject = stream;
+        await video.play();
+        setStatus("Camera ready. Turn sideways so your shoulders, elbows and hips are visible.");
+        const detect = () => {
+          if (cancelled || !videoRef.current || !landmarkerRef.current) return;
+          const currentVideo = videoRef.current;
+          if (currentVideo.readyState >= 2 && currentVideo.currentTime !== lastVideoTimeRef.current) {
+            lastVideoTimeRef.current = currentVideo.currentTime;
+            const result = landmarkerRef.current.detectForVideo(currentVideo, performance.now());
+            const points = result.landmarks?.[0];
+            if (points) {
+              const left = [points[11], points[13], points[15]];
+              const right = [points[12], points[14], points[16]];
+              const visible = p => p && (p.visibility ?? 1) > 0.45;
+              const side = left.every(visible) ? left : right.every(visible) ? right : null;
+              if (side) {
+                const [shoulder, elbow, wrist] = side;
+                const a = Math.atan2(shoulder.y - elbow.y, shoulder.x - elbow.x);
+                const b = Math.atan2(wrist.y - elbow.y, wrist.x - elbow.x);
+                let angle = Math.abs((a - b) * 180 / Math.PI);
+                if (angle > 180) angle = 360 - angle;
+                if (angle < 95 && phaseRef.current === "up") {
+                  phaseRef.current = "down";
+                  setPhase("Down — push back up");
+                } else if (angle > 155 && phaseRef.current === "down") {
+                  phaseRef.current = "up";
+                  repsRef.current += 1;
+                  setReps(repsRef.current);
+                  setPhase("Up — good rep");
+                } else if (phaseRef.current === "up") {
+                  setPhase("Lower your body with control");
+                }
+              } else {
+                setPhase("Move into side view — keep arm visible");
+              }
+            } else {
+              setPhase("No person detected — adjust camera position");
+            }
+          }
+          frameRef.current = requestAnimationFrame(detect);
+        };
+        frameRef.current = requestAnimationFrame(detect);
+      } catch (err) {
+        setError(err?.message || "Unable to start camera verification.");
+        setStatus("");
+      }
+    }
+    start();
+    return () => {
+      cancelled = true;
+      if (frameRef.current) cancelAnimationFrame(frameRef.current);
+      streamRef.current?.getTracks().forEach(track => track.stop());
+      landmarkerRef.current?.close();
+    };
+  }, []);
+
+  function finish() {
+    onSave(repsRef.current);
+    onClose();
+  }
+
+  return <div className="modal-backdrop camera-backdrop">
+    <section className="camera-modal">
+      <div className="modal-top">
+        <div><p className="eyebrow">AI WORKOUT CHECK</p><h2>Push-up verification</h2></div>
+        <button className="icon-button" onClick={onClose} aria-label="Close camera"><X/></button>
+      </div>
+      <div className="camera-view">
+        <video ref={videoRef} autoPlay playsInline muted />
+        {!status && error && <div className="camera-placeholder"><Camera size={32}/><p>Camera unavailable</p></div>}
+      </div>
+      {error ? <p className="camera-error">{error}</p> : <p className="hint">{status || "Loading pose detection…"}</p>}
+      <div className="camera-stats"><div><strong>{reps}</strong><small>DETECTED REPS</small></div><div><strong>{phase}</strong><small>POSE STATUS</small></div></div>
+      <p className="hint">For best results, place your phone side-on with your full upper body visible. This is an early pose-estimation feature, so check the count yourself.</p>
+      <button className="primary full" onClick={finish}><Check size={17}/> Save {reps} detected reps</button>
+    </section>
+  </div>;
+}
+
 function App() {
   const [tab, setTab] = useState("Today");
   const [day, setDay] = useState(12);
-  const [logs, setLogs] = useState([{ exercise: "Push-ups", amount: 12, unit: "reps", time: "Today" }, { exercise: "Squats", amount: 20, unit: "reps", time: "Today" }]);
+  const [logs, setLogs] = useState(readSavedLogs);
   const [modal, setModal] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [exercise, setExercise] = useState("Push-ups");
   const [amount, setAmount] = useState("12");
   const [mode, setMode] = useState("Practice");
-  const total = useMemo(() => logs.reduce((n, item) => n + Number(item.amount), 0), [logs]);
+  const total = useMemo(() => logs.filter(item => item.date === new Date().toISOString().slice(0, 10)).reduce((n, item) => n + Number(item.amount), 0), [logs]);
   const selected = exercises.find(e => e.name === exercise) || exercises[0];
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(logs)); }
+    catch (err) { console.error("Could not save REP365 activity logs", err); }
+  }, [logs]);
+
+  function addLog(name, value, verified = false) {
+    if (!Number.isFinite(value) || value <= 0) return;
+    const item = {
+      id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+      exercise: name,
+      amount: value,
+      unit: (exercises.find(e => e.name === name) || exercises[0]).unit,
+      mode: verified ? "Verified" : mode,
+      verified,
+      date: new Date().toISOString().slice(0, 10),
+      createdAt: new Date().toISOString(),
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    };
+    setLogs(items => [item, ...items]);
+  }
+
   function saveLog(e) {
     e.preventDefault();
     const value = Number(amount);
     if (!Number.isFinite(value) || value <= 0) return;
-    setLogs(items => [{ exercise, amount: value, unit: selected.unit, time: "Just now" }, ...items]);
+    addLog(exercise, value, false);
     setModal(false);
   }
+
+  const todayLogs = logs.filter(item => item.date === new Date().toISOString().slice(0, 10));
   return <div className="app-shell">
     <header className="topbar"><a className="brand" href="#"><span className="brand-mark">R</span>REP<span>365</span></a><div className="avatar">SA</div></header>
     <main>
       <section className="welcome"><div><p className="eyebrow">YOUR DAILY EDGE</p><h1>Make today<br/> <em>count.</em></h1><p className="muted">Small wins. Every day. Together.</p></div><div className="streak"><Flame size={18}/><b>7</b><small>DAY STREAK</small></div></section>
-      <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / 365</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/365*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/365*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setAmount(String(day));setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button><button className="icon-button" aria-label="Next day" onClick={()=>setDay(d=>Math.min(365,d+1))}><ChevronRight/></button></div><p className="hint">Demo progress control — challenge dates will be linked to your shared start date.</p></section>
+      <section className="challenge-card"><div className="card-head"><div><span className="eyebrow">THE 365 CHALLENGE</span><h2>Day {day}<span> / 365</span></h2></div><span className="live-pill"><i/> IN PROGRESS</span></div><div className="progress-track"><span style={{width:(day/365*100)+"%"}}/></div><div className="challenge-foot"><span><b>{day}</b> push-ups target</span><span>{Math.round(day/365*100)}% complete</span></div><div className="challenge-actions"><button className="primary" onClick={()=>{setExercise("Push-ups");setModal(true)}}><Camera size={17}/> Start challenge <ArrowUpRight size={16}/></button><button className="icon-button" aria-label="Next day" onClick={()=>setDay(d=>Math.min(365,d+1))}><ChevronRight/></button></div><p className="hint">Your activity is saved on this device. Cloud sharing will be added separately.</p></section>
       <section className="section-head"><div><p className="eyebrow">KEEP MOVING</p><h2>Quick log</h2></div><button className="text-button" onClick={()=>setModal(true)}>All exercises <ChevronRight size={15}/></button></section>
       <div className="exercise-grid">{exercises.slice(0,4).map(item=>{const Icon=item.icon;return <button className="exercise-tile" key={item.name} onClick={()=>{setExercise(item.name);setAmount("10");setModal(true)}}><span className="exercise-icon"><Icon size={19}/></span><b>{item.name}</b><small>{item.group}</small></button>})}</div>
       <section className="section-head activity-title"><div><p className="eyebrow">YOUR PROGRESS</p><h2>Today so far</h2></div><span className="total">{total} <small>total units</small></span></section>
-      <div className="activity-list">{logs.slice(0,5).map((item,i)=><div className="activity-row" key={i}><span className="tick"><Check size={16}/></span><div><b>{item.exercise}</b><small>{item.time}</small></div><strong>{item.amount} <small>{item.unit}</small></strong></div>)}</div>
+      <div className="activity-list">{todayLogs.slice(0,8).map(item=><div className="activity-row" key={item.id}><span className="tick"><Check size={16}/></span><div><b>{item.exercise}{item.verified ? " · AI checked" : ""}</b><small>{item.time} · {item.mode || "Practice"}</small></div><strong>{item.amount} <small>{item.unit}</small></strong></div>)}{todayLogs.length===0 && <p className="hint">No activities logged today. Start with a quick session.</p>}</div>
       <section className="friend-card"><div className="friend-avatars"><span>SA</span><span>FR</span></div><div><b>Better together.</b><p>Challenge a friend and keep each other moving.</p></div><button onClick={()=>setTab("Friends")}><Users size={17}/></button></section>
     </main>
     <nav className="bottom-nav">{[{name:"Today",icon:Home},{name:"Activity",icon:Activity},{name:"Friends",icon:Users},{name:"Stats",icon:Trophy}].map(item=>{const Icon=item.icon;return <button className={tab===item.name?"active":""} key={item.name} onClick={()=>setTab(item.name)}><Icon size={19}/><span>{item.name}</span></button>})}</nav>
-    {tab!=="Today" && <div className="tab-note"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">{tab.toUpperCase()}</p><h2>{tab==="Friends"?"Your training circle":tab==="Stats"?"Your progress":"Recent activity"}</h2><p>This section is part of the interface prototype. Shared accounts, live leaderboards and synced stats still need backend integration.</p></div>}
-    {modal && <div className="modal-backdrop" onClick={()=>setModal(false)}><form className="log-modal" onSubmit={saveLog} onClick={e=>e.stopPropagation()}><div className="modal-top"><div><p className="eyebrow">RECORD A SESSION</p><h2>Log activity</h2></div><button type="button" className="icon-button" onClick={()=>setModal(false)}><X/></button></div><label>Exercise<select value={exercise} onChange={e=>setExercise(e.target.value)}>{exercises.map(x=><option key={x.name}>{x.name}</option>)}</select></label><label>Amount ({selected.unit})<input type="number" min="1" step="1" value={amount} onChange={e=>setAmount(e.target.value)} required/></label><div className="mode-switch"><button type="button" className={mode==="Practice"?"chosen":""} onClick={()=>setMode("Practice")}>Practice</button><button type="button" className={mode==="Official"?"chosen":""} onClick={()=>setMode("Official")}>Official</button></div><p className="hint">Camera-based verification is not connected in this build. Logs entered here are demo data and are not verified.</p><button className="primary full" type="submit"><Plus size={17}/> Save activity</button></form></div>}
+    {tab!=="Today" && <div className="tab-note"><button className="close-note" onClick={()=>setTab("Today")}><X size={16}/></button><p className="eyebrow">{tab.toUpperCase()}</p><h2>{tab==="Friends"?"Your training circle":tab==="Stats"?"Your progress":"Recent activity"}</h2><p>{tab==="Activity" ? "Your recent sessions are saved on this device." : "Shared accounts, live leaderboards and synced stats still need backend integration."}</p>{tab==="Activity" && logs.slice(0,10).map(item=><p key={item.id}>{item.date} · {item.exercise}: {item.amount} {item.unit}</p>)}</div>}
+    {modal && <div className="modal-backdrop" onClick={()=>setModal(false)}><form className="log-modal" onSubmit={saveLog} onClick={e=>e.stopPropagation()}><div className="modal-top"><div><p className="eyebrow">RECORD A SESSION</p><h2>Log activity</h2></div><button type="button" className="icon-button" onClick={()=>setModal(false)}><X/></button></div><label>Exercise<select value={exercise} onChange={e=>setExercise(e.target.value)}>{exercises.map(x=><option key={x.name}>{x.name}</option>)}</select></label><label>Amount ({selected.unit})<input type="number" min="1" step="1" value={amount} onChange={e=>setAmount(e.target.value)} required/></label><div className="mode-switch"><button type="button" className={mode==="Practice"?"chosen":""} onClick={()=>setMode("Practice")}>Practice</button><button type="button" className={mode==="Official"?"chosen":""} onClick={()=>setMode("Official")}>Official</button></div><p className="hint">Manual entries are saved locally. Camera verification is an experimental feature and may miscount reps.</p>{exercise==="Push-ups" && <button type="button" className="secondary-action" onClick={()=>{setModal(false);setCameraOpen(true)}}><Video size={17}/> Verify push-ups with camera</button>}<button className="primary full" type="submit"><Plus size={17}/> Save activity</button></form></div>}
+    {cameraOpen && <PushUpCamera onClose={()=>setCameraOpen(false)} onSave={count=>{if(count>0)addLog("Push-ups",count,true)}}/>}
   </div>;
 }
 createRoot(document.getElementById("root")).render(<App />);
