@@ -120,7 +120,7 @@ function PushUpCamera({ onClose, onSave }) {
             if (points) {
               const left = [points[11], points[13], points[15]];
               const right = [points[12], points[14], points[16]];
-              const visible = p => p && (p.visibility ?? 1) > 0.45;
+              const visible = p => p && (p.visibility ?? 1) > 0.32;
               const side = left.every(visible) ? left : right.every(visible) ? right : null;
               if (side) {
                 const [shoulder, elbow, wrist] = side;
@@ -131,25 +131,25 @@ function PushUpCamera({ onClose, onSave }) {
                 const now = performance.now();
                 if (!startedRef.current) {
                   setPhase("Ready — tap Start set when positioned");
-                } else if (angle > 150) {
+                } else if (angle > 140) {
                   downSinceRef.current = 0;
                   if (!upSinceRef.current) upSinceRef.current = now;
                   if (!stableSinceRef.current) stableSinceRef.current = now;
-                  if (now - stableSinceRef.current > 700 && phaseRef.current === "waiting") {
+                  if (now - stableSinceRef.current > 450 && phaseRef.current === "waiting") {
                     phaseRef.current = "up";
                     setPhase("Starting position detected — begin your first rep");
-                  } else if (phaseRef.current === "down" && now - upSinceRef.current > 350 && now - lastRepAtRef.current > 900) {
+                  } else if (phaseRef.current === "down" && now - upSinceRef.current > 180 && now - lastRepAtRef.current > 600) {
                     phaseRef.current = "up";
                     lastRepAtRef.current = now;
                     repsRef.current += 1;
                     setReps(repsRef.current);
                     setPhase("Rep counted — lower with control");
                   }
-                } else if (angle < 100) {
+                } else if (angle < 110) {
                   stableSinceRef.current = 0;
                   upSinceRef.current = 0;
                   if (!downSinceRef.current) downSinceRef.current = now;
-                  if (phaseRef.current === "up" && now - downSinceRef.current > 300) {
+                  if (phaseRef.current === "up" && now - downSinceRef.current > 180) {
                     phaseRef.current = "down";
                     setPhase("Bottom position — push back up");
                   }
@@ -256,7 +256,7 @@ const supabase = supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabase
 
 function AuthPanel() {
   const [signup,setSignup]=useState(false),[email,setEmail]=useState(""),[password,setPassword]=useState("");
-  const [username,setUsername]=useState(""),[displayName,setDisplayName]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+  const [username,setUsername]=useState(""),[displayName,setDisplayName]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[showPassword,setShowPassword]=useState(false);
   async function submit(e) {
     e.preventDefault();setBusy(true);setMessage("");
     try {
@@ -264,6 +264,7 @@ function AuthPanel() {
       if(signup) {
         const clean=username.trim().toLowerCase().replace(/[^a-z0-9_]/g,"");
         if(clean.length<3) throw new Error("Username must contain at least 3 letters, numbers or underscores.");
+        if(password.length<12 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) throw new Error("Use at least 12 characters with uppercase and lowercase letters, a number and a symbol.");
         const {data,error}=await supabase.auth.signUp({email:email.trim(),password,options:{data:{username:clean,display_name:displayName.trim()||clean}}});
         if(error) throw error;
         setMessage(data.session?"Account created. Signing you in…":"Account created. Check your email to confirm it, then sign in.");
@@ -274,15 +275,25 @@ function AuthPanel() {
     } catch(err) {setMessage(err.message||"Could not complete account request.");}
     finally {setBusy(false);}
   }
+  async function sendReset() {
+    if(!email.trim()){setMessage("Enter your account email first.");return;}
+    setBusy(true);setMessage("");
+    try {
+      const {error}=await supabase.auth.resetPasswordForEmail(email.trim());
+      if(error)throw error;
+      setMessage("If an account exists for this email, a password reset email has been sent. Check your inbox and spam folder.");
+    } catch(err){setMessage(err.message||"Could not request a password reset.");}
+    finally{setBusy(false);}
+  }
   return <div className="auth-wrap"><div className="auth-card"><p className="eyebrow">YOUR REP365 ACCOUNT</p><h2>{signup?"Create your account":"Welcome back"}</h2><p className="hint">Sign in to save workouts to the cloud and connect with friends.</p>
     <form onSubmit={submit}>
       {signup&&<><label>Display name<input value={displayName} onChange={e=>setDisplayName(e.target.value)} placeholder="Your name"/></label><label>Username<input value={username} onChange={e=>setUsername(e.target.value)} placeholder="e.g. rep365user" required/></label></>}
       <label>Email address<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="you@example.com"/></label>
-      <label>Password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} minLength="6" required placeholder="At least 6 characters"/></label>
+      <label>Password<input type={showPassword?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} minLength={signup?12:1} required placeholder={signup?"12+ characters, mixed case, number and symbol":"Your password"}/></label><button type="button" className="auth-toggle" onClick={()=>setShowPassword(v=>!v)}>{showPassword?"Hide password":"Show password"}</button>
       {message&&<p className="auth-message">{message}</p>}
       <button className="primary full" disabled={busy}>{busy?"Please wait…":signup?"Create account":"Sign in"}</button>
     </form>
-    <button className="auth-toggle" onClick={()=>{setSignup(!signup);setMessage("");}}>{signup?"Already registered? Sign in":"New to REP365? Create an account"}</button>
+    {!signup&&<button type="button" className="auth-toggle" onClick={sendReset} disabled={busy}>Forgot password?</button>}<button type="button" className="auth-toggle" onClick={()=>{setSignup(!signup);setMessage("");}}>{signup?"Already registered? Sign in":"New to REP365? Create an account"}</button>
   </div></div>;
 }
 
